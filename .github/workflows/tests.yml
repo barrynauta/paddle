@@ -1,0 +1,20 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  swift:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      # Gate rules, the CLI and the MCP server over stdio. Nothing is pressed or typed:
+      # tests only make calls that Paddle refuses, with PADDLE_HOME in a temp folder.
+      - run: swift build
+      - run: swift test
+      - run: .build/debug/paddle selftest
