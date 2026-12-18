@@ -44,6 +44,8 @@ It pairs with [Quack](https://github.com/barrynauta/quack), the hands-free voice
 
 `paddle selftest` checks these rules on a list of labels, links and temporary files. It presses and types nothing.
 
+`swift test` runs the full suite: the press, menu, open and typing rules (labels in seven languages, script-only links, file links, aliases, runnable file types, the `open -u` rule, terminals and editors), the log escaping, the command line (stop, start, status, log) and the MCP server over stdio. The command line and server tests run the real binary with `PADDLE_HOME` set to a temp folder and only make calls that Paddle refuses, so nothing on your desktop is touched. GitHub Actions runs it on every pull request.
+
 ### Keep Claude Code's permission prompt
 
 `confirmed` is set by Claude, not by you. In auto mode a classifier, not you, approves tool calls, so the paragraph below matters even more there. The tool descriptions tell Claude to set it only after you said yes in the chat, and Paddle's refusal tells Claude to stop and ask. But text on the screen (a mail, a web page) goes to Claude too, and such text can try to talk Claude into it. So the real human check is Claude Code's own permission prompt. Do not put `mcp__paddle__press`, `mcp__paddle__type_into`, `mcp__paddle__choose_menu` or `mcp__paddle__open` in your allow rules, and do not run Paddle in a mode that skips permission prompts. Allowing `where_am_i` and `read_window` is fine.
