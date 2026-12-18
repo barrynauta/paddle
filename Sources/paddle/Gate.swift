@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 /// The rules for what Paddle may do without the user's yes. An allow-list: only things that move
 /// around, close or cancel pass; everything else needs confirmed true. Pure logic, so that
@@ -7,7 +7,7 @@ enum Gate {
     /// Buttons and menu items with these labels pass without a yes. English only, exact match
     /// (case and a trailing "…" ignored), so a label in another language always needs a yes.
     static let safeLabels: Set<String> = [
-        "back", "forward", "next", "previous", "cancel", "close", "close window", "close tab",
+        "back", "next", "previous", "cancel", "close", "close window", "close tab",
         "search", "find", "more", "show more", "show less", "expand", "collapse",
         "zoom in", "zoom out", "actual size", "reload", "refresh", "copy", "select all",
         "minimize", "zoom", "bring all to front", "enter full screen", "exit full screen",
@@ -21,8 +21,10 @@ enum Gate {
     static let safeSubroles: Set<String> = ["AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton", "AXSortButton"]
 
     /// Words that make even a tab, row, pop-up or link need a yes.
+    /// English, plus the most common action words in Dutch, French, German, Spanish, Italian and Romanian,
+    /// so a row or link labelled "Verwijderen" or "Supprimer" is not free just because it is not English.
     static let riskyWords = try! NSRegularExpression(
-        pattern: #"\b(send|delete|remove|erase|trash|bin|empty|discard|replace|buy|purchase|pay|order|checkout|publish|post|submit|share|transfer|sign|confirm|reply|forward|tweet|upload|install|merge|approve|accept|allow|unsubscribe|log ?out|shut ?down|restart|mute|unmute|leave|end|call|join)\b"#,
+        pattern: #"\b(send|delete|remove|erase|trash|bin|empty|discard|replace|buy|purchase|pay|order|checkout|publish|post|submit|share|transfer|sign|confirm|reply|forward|tweet|upload|install|merge|approve|accept|allow|unsubscribe|log ?out|shut ?down|restart|mute|unmute|leave|end|call|join|verwijder\w*|wis|wissen|verzend\w*|verstuur\w*|versturen|stuur|betaal\w*|bestel\w*|kopen|koop|bevestig\w*|goedkeuren|toestaan|afmelden|uitloggen|delen|antwoord\w*|doorsturen|supprim\w*|effac\w*|envoy\w*|envoi|payer|acheter|commander|confirm\w*|valider|partager|r[ée]pondre|transf[ée]rer|autoriser|d[ée]connexion|l[öo]sch\w*|entfern\w*|senden|sende|versenden|bezahlen|kaufen|bestellen|best[äa]tig\w*|teilen|antworten|weiterleiten|erlauben|abmelden|eliminar|borrar|enviar|pagar|comprar|confirmar|compartir|responder|reenviar|permitir|elimina|cancella|invia|paga|acquista|conferma|condividi|rispondi|inoltra|consenti|șterge|sterge|trimite|plătește|plateste|cumpără|cumpara|confirmă|confirma|distribuie|răspunde|raspunde)\b"#,
         options: [.caseInsensitive])
 
     static func normalized(_ label: String) -> String {
@@ -43,8 +45,16 @@ enum Gate {
         if safeRoles.contains(role) { return nil }
         if role == "AXRadioButton" && subrole == "AXTabButton" { return nil }
         if role == "AXLink" {
-            guard let scheme = url?.scheme?.lowercased(), ["http", "https", "file"].contains(scheme) else {
+            guard let url, let scheme = url.scheme?.lowercased(), ["http", "https", "file"].contains(scheme) else {
                 return "a link that does not go to a web page"
+            }
+            if scheme == "file" {
+                // The same rules as open: a link to a script, an app or an alias of one needs a yes.
+                do { return try file(url.path).needsYes } catch { return "a link to a file that is not there" }
+            }
+            // href="#" or "#x": the page runs a script on click, it does not go anywhere.
+            if url.fragment != nil && (url.path.isEmpty || url.path == "/") && url.query == nil {
+                return "a link that only runs a script on the page"
             }
             return nil
         }
@@ -57,8 +67,9 @@ enum Gate {
     }
 
     /// Why choosing this menu item needs the user's yes, or nil.
-    static func menu(label: String) -> String? {
-        safeLabels.contains(normalized(label)) && !hasRiskyWord(label) ? nil
+    static func menu(label: String, inTerminal: Bool = false) -> String? {
+        if inTerminal { return "every menu item in a terminal needs a yes (New Tab or New Window starts a shell)" }
+        return safeLabels.contains(normalized(label)) && !hasRiskyWord(label) ? nil
             : "only menu items such as Copy, Find, Zoom In or Close Window are free"
     }
 
@@ -76,7 +87,22 @@ enum Gate {
         "app", "command", "sh", "bash", "zsh", "csh", "tool", "workflow", "shortcut", "terminal",
         "scpt", "scptd", "applescript", "action", "pkg", "mpkg", "prefpane", "mobileconfig",
         "jar", "py", "pl", "rb", "webloc", "inetloc", "fileloc", "url",
+        // Opened by Terminal, Shortcuts, Automator, Script Editor or System Settings.
+        "term", "wflow", "caction", "definition", "osax", "saver", "sysprefex", "internetconnect",
+        "configprofile", "dmg", "qlgenerator", "kext", "plugin", "bundle", "service",
     ]
+
+    /// Apps that run what they open: a document whose default app is one of these needs a yes,
+    /// whatever its name says.
+    static let runnerApps: Set<String> = [
+        "com.apple.terminal", "com.apple.scripteditor2", "com.apple.automator", "com.apple.shortcuts",
+        "com.apple.installer", "com.apple.systempreferences", "com.apple.systemsettings",
+        "com.apple.automator.runner", "com.apple.archiveutility",
+    ]
+
+    /// A URL query or fragment longer than this, or a mailto: with a subject or body, can carry data
+    /// read from the screen to someone else; those need a yes.
+    static let maxFreeQuery = 200
 
     struct OpenPlan { let arguments: [String]; let needsYes: String? }
 
@@ -92,20 +118,50 @@ enum Gate {
                 guard let path = URL(string: t)?.path, !path.isEmpty else { throw ToolError(message: "Bad file URL \(t).") }
                 return try file(path)
             }
-            if ["http", "https", "mailto"].contains(scheme) { return OpenPlan(arguments: [t], needsYes: nil) }
-            return OpenPlan(arguments: [t], needsYes: "\(scheme): links can start a call, run a shortcut or open another app")
+            // -u: open the URL even when a file of the same name exists in the current folder
+            // (a folder named "https:" would otherwise make open run a local file).
+            if ["http", "https"].contains(scheme) {
+                let extra = (URLComponents(string: t)?.percentEncodedQuery?.count ?? 0) + (URLComponents(string: t)?.percentEncodedFragment?.count ?? 0)
+                return OpenPlan(arguments: ["-u", t], needsYes: extra > maxFreeQuery
+                    ? "the link carries more than \(maxFreeQuery) characters of data in its address" : nil)
+            }
+            if scheme == "mailto" {
+                return OpenPlan(arguments: ["-u", t], needsYes: t.contains("?")
+                    ? "the draft would be filled in with a subject, body or other recipients" : nil)
+            }
+            return OpenPlan(arguments: ["-u", t], needsYes: "\(scheme): links can start a call, run a shortcut or open another app")
         }
         let path = (t as NSString).expandingTildeInPath
         if FileManager.default.fileExists(atPath: path) { return try file(path) }
         if pathLike { throw ToolError(message: "No such file or folder: \(t)") }
-        return OpenPlan(arguments: ["-a", t], needsYes: nil)
+        return OpenPlan(arguments: ["-a", t], needsYes: app(named: t))
+    }
+
+    /// Opening an app by name is free only for an app in /Applications or /System/Applications that
+    /// does not run commands (Terminal, Script Editor, ...).
+    static func app(named name: String) -> String? {
+        guard let path = NSWorkspace.shared.fullPath(forApplication: name) else { return nil }  // open will fail
+        let inApps = ["/Applications/", "/System/Applications/", "/System/Library/CoreServices/Applications/"].contains { path.hasPrefix($0) }
+        if !inApps { return "\(name) is not in /Applications" }
+        let id = Bundle(path: path)?.bundleIdentifier?.lowercased() ?? ""
+        if runnerApps.contains(id) { return "\(name) runs commands" }
+        return nil
     }
 
     private static func file(_ path: String) throws -> OpenPlan {
         let fm = FileManager.default
         guard fm.fileExists(atPath: path) else { throw ToolError(message: "No such file or folder: \(path)") }
-        let real = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
-        for p in [path, real] {
+        var real = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        var paths = [path, real]
+        // A Finder alias is a small file with its own harmless name ("Report.pdf") that opens its target.
+        if let isAlias = try? URL(fileURLWithPath: real).resourceValues(forKeys: [.isAliasFileKey]).isAliasFile, isAlias {
+            guard let target = try? URL(resolvingAliasFileAt: URL(fileURLWithPath: real), options: [.withoutUI, .withoutMounting]) else {
+                return OpenPlan(arguments: [path], needsYes: "an alias whose target cannot be found")
+            }
+            real = target.resolvingSymlinksInPath().path
+            paths.append(real)
+        }
+        for p in paths {
             let ext = (p as NSString).pathExtension.lowercased()
             if runnableExtensions.contains(ext) {
                 return OpenPlan(arguments: [path], needsYes: "a .\(ext) file runs a program or a script")
@@ -115,6 +171,11 @@ enum Gate {
         fm.fileExists(atPath: real, isDirectory: &isDir)
         if !isDir.boolValue && fm.isExecutableFile(atPath: real) {
             return OpenPlan(arguments: [path], needsYes: "the file is executable")
+        }
+        // Judge by what macOS will do with it, not only by its name.
+        if let handler = NSWorkspace.shared.urlForApplication(toOpen: URL(fileURLWithPath: real)),
+           let id = Bundle(url: handler)?.bundleIdentifier?.lowercased(), runnerApps.contains(id) || terminalBundles.contains(id) {
+            return OpenPlan(arguments: [path], needsYes: "it opens in \(handler.deletingPathExtension().lastPathComponent), which runs it")
         }
         return OpenPlan(arguments: [path], needsYes: nil)
     }
@@ -126,7 +187,30 @@ enum Gate {
         "com.apple.terminal", "com.googlecode.iterm2", "dev.warp.warp-stable", "com.mitchellh.ghostty",
         "net.kovidgoyal.kitty", "io.alacritty", "org.alacritty", "com.github.wez.wezterm",
         "co.zeit.hyper", "com.anthropic.claudefordesktop",
+        // Editors and agent apps with a built-in terminal or agent prompt.
+        "com.microsoft.vscode", "com.microsoft.vscodeinsiders", "com.todesktop.230313mzl4w4u92", "dev.zed.zed",
+        "dev.zed.zed-preview", "com.openai.codex", "com.exafunction.windsurf", "com.vscodium",
+        "com.jetbrains.intellij", "com.jetbrains.pycharm", "com.jetbrains.goland", "com.jetbrains.webstorm",
+        "com.panic.nova", "com.sublimetext.4",
     ]
+
+    /// The terminal app that started Paddle's process tree, from the environment macOS and terminals pass
+    /// down. Under tmux the parent chain ends at the tmux server, so the chain alone does not find it.
+    static var hostBundle: String? {
+        let env = ProcessInfo.processInfo.environment
+        if let id = env["__CFBundleIdentifier"], !id.isEmpty { return id.lowercased() }
+        switch env["TERM_PROGRAM"]?.lowercased() {
+        case "apple_terminal": return "com.apple.terminal"
+        case "iterm.app": return "com.googlecode.iterm2"
+        case "warpterminal": return "dev.warp.warp-stable"
+        case "ghostty": return "com.mitchellh.ghostty"
+        case "vscode": return "com.microsoft.vscode"
+        default: return nil
+        }
+    }
+
+    /// Roles that take typed text. type_into refuses everything else (buttons, checkboxes, sliders).
+    static let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"]
 
     /// True when pid is one of Paddle's parent processes (the app that runs Claude Code).
     static func isAncestor(_ pid: pid_t) -> Bool {
@@ -183,6 +267,17 @@ enum Gate {
         check("pop-up \"Sort by\"", press(role: "AXPopUpButton", subrole: nil, label: "Sort by", url: nil), free: true)
         check("row \"Invoice March\"", press(role: "AXRow", subrole: nil, label: "Invoice March", url: nil), free: true)
         check("link \"Pricing\" to https", press(role: "AXLink", subrole: nil, label: "Pricing", url: web), free: true)
+        // From the security audit of 18 Dec 2026.
+        let hashLink = URL(string: "https://mail.example/#")
+        check("link \"Details\" to #", press(role: "AXLink", subrole: nil, label: "Details", url: hashLink), free: false)
+        check("link \"Verwijderen\" to https", press(role: "AXLink", subrole: nil, label: "Verwijderen", url: web), free: false)
+        check("row \"Verwijderen\"", press(role: "AXRow", subrole: nil, label: "Verwijderen", url: nil), free: false)
+        check("cell \"Supprimer\"", press(role: "AXCell", subrole: nil, label: "Supprimer", url: nil), free: false)
+        check("link \"Löschen\" to https", press(role: "AXLink", subrole: nil, label: "Löschen", url: web), free: false)
+        check("link to Calculator.app", press(role: "AXLink", subrole: nil, label: "Notes", url: URL(fileURLWithPath: "/System/Applications/Calculator.app")), free: false)
+        check("button \"Forward\"", press(role: "AXButton", subrole: nil, label: "Forward", url: nil), free: false)
+        check("menu item \"New Tab\" in a terminal", menu(label: "New Tab", inTerminal: true), free: false)
+        check("type into a button role", textRoles.contains("AXButton") ? nil : "refused", free: false)
         // Typing with key events.
         check("type \"hello\"", keyboardText("hello"), free: true)
         check("type \"Ce faci? Șterge\"", keyboardText("Ce faci? Șterge"), free: true)
@@ -193,9 +288,13 @@ enum Gate {
         func plan(_ t: String) -> String? {
             do { return try open(t).needsYes } catch let e as ToolError { return "error: \(e.message)" } catch { return "\(error)" }
         }
-        for t in ["Mail", "Visual Studio Code", "https://example.org", "http://example.org", "mailto:someone@example.org"] {
+        for t in ["Mail", "Visual Studio Code", "https://example.org", "http://example.org/search?q=paddle", "mailto:someone@example.org"] {
             check("open \(t)", plan(t), free: true)
         }
+        for t in ["Terminal", "Script Editor", "mailto:x@example.org?body=secret", "https://example.invalid/?d=" + String(repeating: "A", count: 4000)] {
+            check("open \(t.prefix(60))", plan(t), free: false)
+        }
+        check("open https uses -u", (try? open("https://example.org").arguments.first) == "-u" ? nil : "no -u", free: true)
         for t in ["shortcuts://run-shortcut?name=x", "tel:+3220000000", "facetime:+3220000000", "facetime-audio:x",
                   "ssh://host", "x-apple.systempreferences:com.apple.preference.security", "vnc://host",
                   "/System/Applications/Calculator.app", "/System/Applications/Utilities/Terminal.app", "/bin/ls", "/no/such/file.txt"] {
@@ -221,6 +320,18 @@ enum Gate {
         try? fm.createSymbolicLink(atPath: link, withDestinationPath: make("evil.command"))
         check("open a .txt link to a .command", plan(link), free: false)
         check("open file:// to a .command", plan(URL(fileURLWithPath: make("b.command")).absoluteString), free: false)
+        for n in ["session.term", "x.wflow", "x.caction", "x.saver", "x.osax"] {
+            check("open a \(n)", plan(make(n)), free: false)
+        }
+        check("press a file:// link to a .command", press(role: "AXLink", subrole: nil, label: "Report", url: URL(fileURLWithPath: make("c.command"))), free: false)
+        check("press a file:// link to a .pdf", press(role: "AXLink", subrole: nil, label: "Report", url: URL(fileURLWithPath: make("c.pdf"))), free: true)
+        // A Finder alias named Report.pdf that points at a .command.
+        let target = URL(fileURLWithPath: make("payload.command"))
+        let alias = dir.appendingPathComponent("Report.pdf")
+        if let data = try? target.bookmarkData(options: .suitableForBookmarkFile, includingResourceValuesForKeys: nil, relativeTo: nil),
+           (try? URL.writeBookmarkData(data, to: alias)) != nil {
+            check("open an alias Report.pdf to a .command", plan(alias.path), free: false)
+        }
 
         print(failed == 0 ? "All checks passed." : "\(failed) checks failed.")
         return failed == 0

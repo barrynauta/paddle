@@ -19,18 +19,32 @@ enum Switch {
     static var stopped: Bool { FileManager.default.fileExists(atPath: Paths.stopFile.path) }
 }
 
-/// One line per action, local only.
+/// One line per action, local only, readable by you only.
 enum Log {
-    static func write(_ line: String) {
-        let fm = FileManager.default
-        try? fm.createDirectory(at: Paths.logDir, withIntermediateDirectories: true)
-        let stamp = ISO8601DateFormatter().string(from: Date())
-        let data = Data("\(stamp) \(line)\n".utf8)
-        if let h = try? FileHandle(forWritingTo: Paths.log) {
-            h.seekToEndOfFile(); h.write(data); try? h.close()
-        } else {
-            try? data.write(to: Paths.log)
+    /// Labels come from the screen: a line break in one could forge a log line, and an escape sequence
+    /// would reach your terminal when you run `paddle log`. Both are written as \u{..}.
+    static func escaped(_ s: String) -> String {
+        var out = ""
+        for u in s.unicodeScalars {
+            let c = u.properties.generalCategory
+            if c == .control || c == .format || c == .lineSeparator || c == .paragraphSeparator {
+                out += "\\u{\(String(u.value, radix: 16))}"
+            } else {
+                out.unicodeScalars.append(u)
+            }
         }
+        return out
+    }
+
+    static func write(_ line: String) {
+        try? FileManager.default.createDirectory(at: Paths.logDir, withIntermediateDirectories: true,
+                                                 attributes: [.posixPermissions: 0o700])
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        let data = Array("\(stamp) \(escaped(line))\n".utf8)
+        let fd = Darwin.open(Paths.log.path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return }
+        _ = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+        close(fd)
     }
 }
 
@@ -42,6 +56,10 @@ if let cmd = args.first {
     case "stop":
         try? FileManager.default.createDirectory(at: Paths.config, withIntermediateDirectories: true)
         FileManager.default.createFile(atPath: Paths.stopFile.path, contents: nil)
+        guard Switch.stopped else {
+            print("Could not stop Paddle: \(Paths.stopFile.path) could not be written.")
+            exit(1)
+        }
         Log.write("stopped by the user")
         print("Paddle stopped: every action is refused until `paddle start`.")
     case "start":
@@ -57,7 +75,9 @@ if let cmd = args.first {
         print(AXIsProcessTrustedWithOptions(opts) ? "Accessibility permission: yes" :
               "Accessibility permission: no. Allow your terminal app in System Settings > Privacy & Security > Accessibility.")
     case "log":
-        print((try? String(contentsOf: Paths.log, encoding: .utf8)) ?? "(empty)")
+        // Lines from older versions were not escaped: escape again, keeping only the line breaks.
+        let text = (try? String(contentsOf: Paths.log, encoding: .utf8)) ?? "(empty)"
+        print(text.split(separator: "\n", omittingEmptySubsequences: false).map { Log.escaped(String($0)) }.joined(separator: "\n"))
     case "call":
         // For testing: paddle call <tool> '<json args>'
         let tools = Tools()

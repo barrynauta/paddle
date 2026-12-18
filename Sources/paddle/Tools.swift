@@ -29,12 +29,13 @@ final class Tools {
              ["app": ["type": "string", "description": "App name, e.g. Mail. Default: the front app."],
               "max": ["type": "integer", "description": "Most elements to return. Default 150."]]),
         tool("press",
-             "Press a button, link, tab or checkbox by id from read_window or by its label. Without confirmed, Paddle only presses things that move around: tabs, disclosure triangles, pop-up menus, list rows, links to web pages, the window buttons, and buttons labelled Back, Forward, Next, Previous, Cancel, Close and a few more (English labels only). Everything else needs confirmed true: other buttons (OK, Allow, Save, Send, ...), icon-only buttons, checkboxes, switches and labels in other languages. " + yesRule,
+             "Press a button, link, tab or checkbox by id from read_window or by its label. Without confirmed, Paddle only presses things that move around: tabs, disclosure triangles, pop-up menus, list rows, links to web pages, the window buttons, and buttons labelled Back, Forward, Next, Previous, Cancel, Close and a few more (English labels only). Everything else needs confirmed true: other buttons (OK, Allow, Save, Send, ...), icon-only buttons, checkboxes, switches, links that only run a script on the page, and labels in other languages. With confirmed true, also give expect: the label the user said yes to; Paddle presses only when the element still has that label. " + yesRule,
              ["id": ["type": "string"], "label": ["type": "string"],
               "app": ["type": "string", "description": "Search this app when pressing by label."],
-              "confirmed": ["type": "boolean"]]),
+              "confirmed": ["type": "boolean"],
+              "expect": ["type": "string", "description": "With confirmed: the label of the element the user said yes to."]]),
         tool("type_into",
-             "Put text into a field by id from read_window, or into the focused field when no id is given. Never into password fields, never into a terminal. When the field cannot be set directly (web views, append), Paddle brings the field's app to the front and types key by key; then text with a line break or tab needs confirmed true, because a line break presses Return, which sends in chat apps. " + yesRule,
+             "Put text into a text field by id from read_window, or into the focused field when no id is given. Only text fields, text areas, search fields and combo boxes; never buttons, checkboxes or sliders, never password fields, never a terminal or an editor with a terminal. Text with a line break or tab needs confirmed true, because a line break presses Return, which sends in chat apps and runs commands in terminals. " + yesRule,
              ["id": ["type": "string"], "text": ["type": "string"],
               "append": ["type": "boolean", "description": "Type at the cursor instead of replacing the field's value."],
               "confirmed": ["type": "boolean"]],
@@ -44,7 +45,7 @@ final class Tools {
              ["path": ["type": "string"], "app": ["type": "string"], "confirmed": ["type": "boolean"]],
              required: ["path"]),
         tool("open",
-             "Open an app by name, a file or folder by path, or a URL. Without confirmed: app names, http and https links, mailto: (opens a draft only), documents and folders. Other links (tel:, facetime:, shortcuts:, ...) and scripts or programs given by path (.app, .command, .sh, .workflow, .shortcut, executable files, ...) need confirmed true. " + yesRule,
+             "Open an app by name, a file or folder by path, or a URL. Without confirmed: apps in /Applications (not Terminal, Script Editor and similar), http and https links with a short address, mailto: with only an address (opens an empty draft), documents and folders. Other links (tel:, facetime:, shortcuts:, ...), links carrying more than 200 characters of data, mailto: with a subject or body, scripts or programs given by path (.app, .command, .sh, .workflow, .term, executable files, aliases to them, files that open in Terminal or Script Editor) need confirmed true. " + yesRule,
              ["target": ["type": "string"], "confirmed": ["type": "boolean"]], required: ["target"]),
     ]
 
@@ -184,6 +185,19 @@ final class Tools {
             throw ToolError(message: "Give id or label.")
         }
         let label = AX.label(el) ?? AX.value(el) ?? "(no label)"
+        if confirmed {
+            // Bind the yes to the element: ids are renumbered on every read_window, so e12 may now be
+            // something else than what the user agreed to.
+            guard let expect = args["expect"] as? String, !expect.isEmpty else {
+                throw ToolError(message: "With confirmed, also give expect: the label of the element the user said yes to.")
+            }
+            let have = [AX.label(el), AX.string(el, kAXTitleAttribute), AX.string(el, kAXDescriptionAttribute), AX.value(el)]
+                .compactMap { $0.map(Gate.normalized) }
+            guard have.contains(Gate.normalized(expect)) else {
+                Log.write("refused pressing \(short(AX.role(el))) \"\(label)\": the user said yes to \"\(expect)\"")
+                throw ToolError(message: "Not done: that element is \(short(AX.role(el))) \"\(label)\", not \"\(expect)\". Run read_window again and ask the user.")
+            }
+        }
         if !confirmed {
             // Judge by the visible title or the accessibility description, not by placeholder or help text.
             let gateLabel = AX.string(el, kAXTitleAttribute) ?? AX.string(el, kAXDescriptionAttribute)
@@ -245,16 +259,27 @@ final class Tools {
             Log.write("refused typing into a password field")
             throw ToolError(message: "That is a password field. Paddle never types there; the user does that.")
         }
+        let role = AX.role(el)
+        if !Gate.textRoles.contains(role) && AX.attr(el, kAXSelectedTextRangeAttribute) == nil {
+            Log.write("refused typing into a \(short(role)) (not a text field)")
+            throw ToolError(message: "That is a \(short(role)), not a text field. Paddle only types into text fields; use press for buttons and checkboxes.")
+        }
         var pid: pid_t = 0
         guard AXUIElementGetPid(el, &pid) == .success, let target = NSRunningApplication(processIdentifier: pid) else {
             throw ToolError(message: "Cannot tell which app that field belongs to. Run read_window again.")
         }
         let appName = target.localizedName ?? "the app"
-        if Gate.terminalBundles.contains(target.bundleIdentifier?.lowercased() ?? "") || Gate.isAncestor(pid) {
+        let bundle = target.bundleIdentifier?.lowercased() ?? ""
+        if Gate.terminalBundles.contains(bundle) || bundle == Gate.hostBundle || Gate.isAncestor(pid) {
             Log.write("refused typing into \(appName) (terminal or the app that runs Claude Code)")
             throw ToolError(message: "That field is in \(appName), a terminal or the app that runs Claude Code. Paddle never types there. Use read_window with the app you mean and type_into with an id.")
         }
         let name = AX.label(el) ?? short(AX.role(el))
+        // Checked for both ways of typing: a line break set directly into a text area can still reach a
+        // shell (an editor's built-in terminal) or send a message.
+        if !confirmed, let why = Gate.keyboardText(text) {
+            try refuse("typing \(text.count) characters into \"\(name)\" in \(appName)", why: why)
+        }
         if !append {
             if AXUIElementSetAttributeValue(el, kAXValueAttribute as CFString, text as CFTypeRef) == .success {
                 Log.write("typed \(text.count) chars into \"\(name)\" in \(appName)")
@@ -262,14 +287,18 @@ final class Tools {
             }
         }
         // Key events go to whatever app is in front, so check the target is in front first.
-        if !confirmed, let why = Gate.keyboardText(text) {
-            try refuse("typing \(text.count) characters key by key into \"\(name)\" in \(appName)", why: why)
-        }
         try bringToFront(el, pid: pid, appName: appName)
-        let typed = Keyboard.type(text) { AX.frontPid() == pid }
+        let app = AX.app(pid)
+        // Before every few characters: still the same app in front, the cursor still in this field (when
+        // the app says where it is), and Paddle not stopped.
+        let typed = Keyboard.type(text) {
+            guard !Switch.stopped, AX.frontPid() == pid else { return false }
+            if let focused = AX.element(app, kAXFocusedUIElementAttribute) { return AX.isSameOrInside(focused, el) }
+            return true
+        }
         guard typed == text.count else {
-            Log.write("stopped typing in \"\(name)\" after \(typed) of \(text.count) chars: \(appName) left the front")
-            throw ToolError(message: "Stopped after \(typed) of \(text.count) characters: \(appName) is no longer in front. Check with where_am_i before going on.")
+            Log.write("stopped typing in \"\(name)\" after \(typed) of \(text.count) chars: \(appName) left the front, the cursor left the field, or Paddle was stopped")
+            throw ToolError(message: "Stopped after \(typed) of \(text.count) characters: \(appName) left the front, the cursor left the field, or Paddle was stopped. Check with where_am_i before going on.")
         }
         Log.write("typed \(text.count) chars at the cursor in \"\(name)\" in \(appName)")
         return "Typed \(text.count) characters into \"\(name)\" in \(appName)."
@@ -311,16 +340,18 @@ final class Tools {
             var items = AX.children(current)
             if items.count == 1, AX.role(items[0]) == "AXMenu" { items = AX.children(items[0]) }
             let want = part.lowercased()
+            let stem = want.replacingOccurrences(of: "…", with: "").replacingOccurrences(of: "...", with: "").trimmingCharacters(in: .whitespaces)
             func title(_ e: AXUIElement) -> String { (AX.string(e, kAXTitleAttribute) ?? "").lowercased() }
-            guard let hit = items.first(where: { title($0) == want })
-                ?? items.first(where: { title($0).hasPrefix(want.replacingOccurrences(of: "…", with: "").replacingOccurrences(of: "...", with: "")) })
+            let prefixed = stem.isEmpty ? [] : items.filter { title($0).hasPrefix(stem) }
+            guard let hit = items.first(where: { title($0) == want }) ?? (prefixed.count == 1 ? prefixed[0] : nil)
             else {
                 let names = items.compactMap { AX.string($0, kAXTitleAttribute) }.prefix(40).joined(separator: ", ")
                 throw ToolError(message: "No menu item \"\(part)\". Items here: \(names)")
             }
             if i == parts.count - 1 {
                 let label = AX.string(hit, kAXTitleAttribute) ?? part
-                if !confirmed, let why = Gate.menu(label: label) {
+                let inTerminal = Gate.terminalBundles.contains(running.bundleIdentifier?.lowercased() ?? "")
+                if !confirmed, let why = Gate.menu(label: label, inTerminal: inTerminal) {
                     try refuse("choosing \(parts.joined(separator: " > ")) in \(running.localizedName ?? "the app")", why: why)
                 }
                 if AX.bool(hit, kAXEnabledAttribute) == false { throw ToolError(message: "\"\(label)\" is disabled now.") }
