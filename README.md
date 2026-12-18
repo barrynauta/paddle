@@ -4,6 +4,8 @@
 
 Desktop hands for Claude Code on macOS. Paddle is a small MCP server that lets Claude see and operate the apps on your Mac through the accessibility tree (the same data VoiceOver uses), not through screenshots.
 
+Claude can already control a computer with its own computer use, but that works from screenshots: every step sends an image of the screen, and images cost a lot of tokens. Paddle reads the app's own widget tree as text instead, so each step costs far fewer tokens, which matters on a credit budget. It also acts on the exact button or field by its label, rather than on a guessed pixel position.
+
 It pairs with [Quack](https://github.com/barrynauta/quack), the hands-free voice loop for Claude Code: you speak, Claude answers aloud, and Paddle does the clicking. The two never talk to each other directly; they meet in Claude Code. Paddle works just as well when you type.
 
 ## Tools
