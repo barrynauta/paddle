@@ -191,9 +191,8 @@ final class Tools {
             guard let expect = args["expect"] as? String, !expect.isEmpty else {
                 throw ToolError(message: "With confirmed, also give expect: the label of the element the user said yes to.")
             }
-            let have = [AX.label(el), AX.string(el, kAXTitleAttribute), AX.string(el, kAXDescriptionAttribute), AX.value(el)]
-                .compactMap { $0.map(Gate.normalized) }
-            guard have.contains(Gate.normalized(expect)) else {
+            let labels = [AX.label(el), AX.string(el, kAXTitleAttribute), AX.string(el, kAXDescriptionAttribute), AX.value(el)]
+            guard Gate.matches(expect: expect, labels: labels) else {
                 Log.write("refused pressing \(short(AX.role(el))) \"\(label)\": the user said yes to \"\(expect)\"")
                 throw ToolError(message: "Not done: that element is \(short(AX.role(el))) \"\(label)\", not \"\(expect)\". Run read_window again and ask the user.")
             }
@@ -260,19 +259,21 @@ final class Tools {
             throw ToolError(message: "That is a password field. Paddle never types there; the user does that.")
         }
         let role = AX.role(el)
-        if !Gate.textRoles.contains(role) && AX.attr(el, kAXSelectedTextRangeAttribute) == nil {
-            Log.write("refused typing into a \(short(role)) (not a text field)")
-            throw ToolError(message: "That is a \(short(role)), not a text field. Paddle only types into text fields; use press for buttons and checkboxes.")
-        }
         var pid: pid_t = 0
         guard AXUIElementGetPid(el, &pid) == .success, let target = NSRunningApplication(processIdentifier: pid) else {
             throw ToolError(message: "Cannot tell which app that field belongs to. Run read_window again.")
         }
         let appName = target.localizedName ?? "the app"
         let bundle = target.bundleIdentifier?.lowercased() ?? ""
-        if Gate.terminalBundles.contains(bundle) || bundle == Gate.hostBundle || Gate.isAncestor(pid) {
+        switch Gate.typeTarget(role: role, hasTextRange: AX.attr(el, kAXSelectedTextRangeAttribute) != nil,
+                               bundle: bundle, host: Gate.hostBundle, ancestor: Gate.isAncestor(pid)) {
+        case nil: break
+        case "not a text field"?:
+            Log.write("refused typing into a \(short(role)) (not a text field)")
+            throw ToolError(message: "That is a \(short(role)), not a text field. Paddle only types into text fields; use press for buttons and checkboxes.")
+        default:
             Log.write("refused typing into \(appName) (terminal or the app that runs Claude Code)")
-            throw ToolError(message: "That field is in \(appName), a terminal or the app that runs Claude Code. Paddle never types there. Use read_window with the app you mean and type_into with an id.")
+            throw ToolError(message: "That field is in \(appName), a terminal, an editor with a terminal, or the app that runs Claude Code. Paddle never types there. Use read_window with the app you mean and type_into with an id.")
         }
         let name = AX.label(el) ?? short(AX.role(el))
         // Checked for both ways of typing: a line break set directly into a text area can still reach a

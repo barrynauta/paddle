@@ -24,7 +24,7 @@ enum Gate {
     /// English, plus the most common action words in Dutch, French, German, Spanish, Italian and Romanian,
     /// so a row or link labelled "Verwijderen" or "Supprimer" is not free just because it is not English.
     static let riskyWords = try! NSRegularExpression(
-        pattern: #"\b(send|delete|remove|erase|trash|bin|empty|discard|replace|buy|purchase|pay|order|checkout|publish|post|submit|share|transfer|sign|confirm|reply|forward|tweet|upload|install|merge|approve|accept|allow|unsubscribe|log ?out|shut ?down|restart|mute|unmute|leave|end|call|join|verwijder\w*|wis|wissen|verzend\w*|verstuur\w*|versturen|stuur|betaal\w*|bestel\w*|kopen|koop|bevestig\w*|goedkeuren|toestaan|afmelden|uitloggen|delen|antwoord\w*|doorsturen|supprim\w*|effac\w*|envoy\w*|envoi|payer|acheter|commander|confirm\w*|valider|partager|r[ée]pondre|transf[ée]rer|autoriser|d[ée]connexion|l[öo]sch\w*|entfern\w*|senden|sende|versenden|bezahlen|kaufen|bestellen|best[äa]tig\w*|teilen|antworten|weiterleiten|erlauben|abmelden|eliminar|borrar|enviar|pagar|comprar|confirmar|compartir|responder|reenviar|permitir|elimina|cancella|invia|paga|acquista|conferma|condividi|rispondi|inoltra|consenti|șterge|sterge|trimite|plătește|plateste|cumpără|cumpara|confirmă|confirma|distribuie|răspunde|raspunde)\b"#,
+        pattern: #"\b(send|delete|remove|erase|trash|bin|empty|discard|replace|buy|purchase|pay|order|checkout|publish|post|submit|share|transfer|sign|confirm|reply|forward|tweet|upload|install|merge|approve|accept|allow|unsubscribe|log ?out|shut ?down|restart|mute|unmute|leave|end|call|join|verwijder\w*|wis|wissen|verzend\w*|verstuur\w*|versturen|stuur|betaal\w*|betal\w*|bestel\w*|kopen|koop|bevestig\w*|goedkeuren|toestaan|afmelden|uitloggen|delen|antwoord\w*|doorsturen|supprim\w*|effac\w*|envoy\w*|envoi|payer|acheter|commander|confirm\w*|valider|partager|r[ée]pondre|transf[ée]rer|autoriser|d[ée]connexion|l[öo]sch\w*|entfern\w*|senden|sende|versenden|bezahlen|kaufen|bestellen|best[äa]tig\w*|teilen|antworten|weiterleiten|erlauben|abmelden|eliminar|borrar|enviar|pagar|comprar|confirmar|compartir|responder|reenviar|permitir|elimina|cancella|invia|paga|acquista|conferma|condividi|rispondi|inoltra|consenti|șterge|sterge|trimite|plătește|plateste|cumpără|cumpara|confirmă|confirma|distribuie|răspunde|raspunde)\b"#,
         options: [.caseInsensitive])
 
     static func normalized(_ label: String) -> String {
@@ -224,6 +224,24 @@ enum Gate {
             p = info.kp_eproc.e_ppid
         }
         return false
+    }
+
+    /// Why type_into must not type into this element, or nil. role and hasTextRange describe the element,
+    /// bundle the app it belongs to, host the terminal that runs Claude Code, ancestor whether that app is
+    /// one of Paddle's parent processes.
+    static func typeTarget(role: String, hasTextRange: Bool, bundle: String, host: String?, ancestor: Bool) -> String? {
+        let b = bundle.lowercased()
+        if terminalBundles.contains(b) || (host != nil && b == host) || ancestor {
+            return "a terminal, an editor with a terminal, or the app that runs Claude Code"
+        }
+        if !textRoles.contains(role) && !hasTextRange { return "not a text field" }
+        return nil
+    }
+
+    /// True when the label the user said yes to is one of the element's labels (case and "…" ignored).
+    static func matches(expect: String, labels: [String?]) -> Bool {
+        let want = normalized(expect)
+        return !want.isEmpty && labels.compactMap { $0.map(normalized) }.contains(want)
     }
 
     // MARK: - selftest
