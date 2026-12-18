@@ -32,11 +32,30 @@ It pairs with [Quack](https://github.com/barrynauta/quack), the hands-free voice
 
 ## Safety
 
-- Buttons and menu items such as Send, Delete, Buy, Post or Submit are refused unless Claude passes `confirmed`, which it may only do after you said yes to that exact action.
+- Paddle uses an allow-list. Without `confirmed`, it only does things that move around: tabs, links to web pages, pop-up menus, list rows, disclosure triangles, the window buttons, and buttons or menu items such as Back, Next, Previous, Cancel, Close, Copy or Find. Filling a field and opening an app, a web page, a mail draft or a document are free too.
+- Everything else needs `confirmed`: any other button or menu item (OK, Allow, Save, Send, Delete, Install, Log Out, ...), buttons with only an icon, checkboxes and switches (for example Mute in a call), and every label in another language. The safe labels are English only, so on a Mac in Dutch or Romanian even Cancel asks first. That is on purpose.
+- `open` needs `confirmed` for links other than http, https and mailto (tel:, facetime:, shortcuts:, ...) and for scripts and programs given by path: `.app`, `.command`, `.sh`, `.tool`, `.workflow`, `.shortcut`, `.terminal`, `.scpt`, `.applescript` and files with the executable bit.
+- When a field cannot be set directly (many web views, or `append`), Paddle types key by key. It first brings the field's app to the front and checks the cursor is in the field; if another app comes to the front while typing, it stops. Text with a line break or tab needs `confirmed` there, because a line break presses Return, and Return sends in most chat apps. Paddle never types into a terminal or into the app that runs Claude Code.
 - Password fields are never read and never typed into.
 - Text read from the screen is labelled as data, not instructions.
-- Every action is logged to `~/Library/Logs/paddle/actions.log` (`paddle log`).
+- Every action and every refusal is logged to `~/Library/Logs/paddle/actions.log` (`paddle log`). For typing, the log keeps the number of characters, not the text.
 - `paddle stop` refuses every action until `paddle start`.
+
+`paddle selftest` checks these rules on a list of labels, links and temporary files. It presses and types nothing.
+
+### Keep Claude Code's permission prompt
+
+`confirmed` is set by Claude, not by you. The tool descriptions tell Claude to set it only after you said yes in the chat, and Paddle's refusal tells Claude to stop and ask. But text on the screen (a mail, a web page) goes to Claude too, and such text can try to talk Claude into it. So the real human check is Claude Code's own permission prompt. Do not put `mcp__paddle__press`, `mcp__paddle__type_into`, `mcp__paddle__choose_menu` or `mcp__paddle__open` in your allow rules, and do not run Paddle in a mode that skips permission prompts. Allowing `where_am_i` and `read_window` is fine.
+
+Planned: ask for the yes with MCP elicitation, so you answer in a Claude Code dialog and Claude cannot set it.
+
+### Where the data goes
+
+What `read_window` and `where_am_i` return goes to the model like any other tool result: window titles, button labels, and the text in the window, such as the mail or chat you have open. Paddle itself sends nothing anywhere and keeps only the local log. Do not use it on windows you would not paste into Claude.
+
+### Permission scope
+
+macOS gives the Accessibility permission to the terminal app, not to Paddle. Every program you start from that terminal can then drive your Mac, not only Paddle. The same goes for a terminal inside another app: started from a terminal in the Claude desktop app, `paddle status` showed the permission already granted. Give the permission only to a terminal you use for this. A possible later step is a small helper app with its own Accessibility entry, so the permission covers Paddle only.
 
 ## Install
 
@@ -57,6 +76,7 @@ paddle status     running or stopped, permission, log path
 paddle stop       refuse every action
 paddle start      allow actions again
 paddle log        show the action log
+paddle selftest   check the safety rules (presses and types nothing)
 paddle call <tool> '<json>'   try one tool from the shell
 ```
 

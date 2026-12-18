@@ -77,3 +77,28 @@ enum AX {
         return element(app(front.processIdentifier), kAXFocusedUIElementAttribute)
     }
 }
+
+extension AX {
+    /// The pid of the app in front, asked live through accessibility. NSWorkspace can be stale
+    /// in a process without a run loop, like this server.
+    static func frontPid() -> pid_t? {
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 1.5)
+        var pid: pid_t = 0
+        if let app = element(system, kAXFocusedApplicationAttribute), AXUIElementGetPid(app, &pid) == .success {
+            return pid
+        }
+        return NSWorkspace.shared.frontmostApplication?.processIdentifier
+    }
+
+    /// True when el is target or one of its descendants.
+    static func isSameOrInside(_ el: AXUIElement, _ target: AXUIElement) -> Bool {
+        var current: AXUIElement? = el
+        for _ in 0..<40 {
+            guard let c = current else { return false }
+            if CFEqual(c, target) { return true }
+            current = element(c, kAXParentAttribute)
+        }
+        return false
+    }
+}
