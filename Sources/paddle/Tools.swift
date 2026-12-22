@@ -44,6 +44,13 @@ final class Tools {
              "Choose a menu item in the front app (or a named app) by path, e.g. \"File > Export as PDF…\". Without confirmed, only items such as Copy, Find, Select All, Zoom In, Close Window or Minimize pass; every other item needs confirmed true. " + yesRule,
              ["path": ["type": "string"], "app": ["type": "string"], "confirmed": ["type": "boolean"]],
              required: ["path"]),
+        tool("show_menu",
+             "Open the context menu (right-click menu) of one element, by id from read_window or by its label, and return its items as text. The menu is closed again after reading. To choose an item, call it again with choose, e.g. \"Copy\" or \"Open With > Preview\". Choosing follows the same rules as choose_menu: without confirmed, only items such as Copy or Find pass; every other item needs confirmed true. With confirmed true, also give expect: the label of the element whose menu it is, as the user agreed to. Some apps do not offer their context menu this way; Paddle then says so and never clicks on a guessed spot. " + yesRule,
+             ["id": ["type": "string"], "label": ["type": "string"],
+              "app": ["type": "string", "description": "Search this app when finding the element by label."],
+              "choose": ["type": "string", "description": "Path of the item to choose. Leave out to only read the menu."],
+              "confirmed": ["type": "boolean"],
+              "expect": ["type": "string", "description": "With confirmed: the label of the element the user said yes to."]]),
         tool("open",
              "Open an app by name, a file or folder by path, or a URL. Without confirmed: apps in /Applications (not Terminal, Script Editor and similar), http and https links with a short address, mailto: with only an address (opens an empty draft), documents and folders. Other links (tel:, facetime:, shortcuts:, ...), links carrying more than 200 characters of data, mailto: with a subject or body, scripts or programs given by path (.app, .command, .sh, .workflow, .term, executable files, aliases to them, files that open in Terminal or Script Editor) need confirmed true. " + yesRule,
              ["target": ["type": "string"], "confirmed": ["type": "boolean"]], required: ["target"]),
@@ -60,7 +67,7 @@ final class Tools {
     // MARK: - dispatch
 
     func call(_ name: String, _ args: [String: Any]) throws -> String {
-        let acting = ["press", "type_into", "choose_menu", "open"].contains(name)
+        let acting = ["press", "type_into", "choose_menu", "show_menu", "open"].contains(name)
         if acting && Switch.stopped {
             throw ToolError(message: "Paddle is stopped (run `paddle start` to allow actions again).")
         }
@@ -73,6 +80,7 @@ final class Tools {
         case "press": return try press(args)
         case "type_into": return try typeInto(args)
         case "choose_menu": return try chooseMenu(args)
+        case "show_menu": return try showMenu(args)
         case "open": return try open(args["target"] as? String ?? "", confirmed: args["confirmed"] as? Bool ?? false)
         default: throw ToolError(message: "unknown tool \(name)")
         }
@@ -175,28 +183,9 @@ final class Tools {
 
     private func press(_ args: [String: Any]) throws -> String {
         let confirmed = args["confirmed"] as? Bool ?? false
-        let el: AXUIElement
-        if let id = args["id"] as? String, !id.isEmpty {
-            guard let e = seen[id] else { throw ToolError(message: "No element \(id); run read_window again.") }
-            el = e
-        } else if let label = args["label"] as? String, !label.isEmpty {
-            el = try find(label: label, app: args["app"] as? String)
-        } else {
-            throw ToolError(message: "Give id or label.")
-        }
+        let el = try target(args)
         let label = AX.label(el) ?? AX.value(el) ?? "(no label)"
-        if confirmed {
-            // Bind the yes to the element: ids are renumbered on every read_window, so e12 may now be
-            // something else than what the user agreed to.
-            guard let expect = args["expect"] as? String, !expect.isEmpty else {
-                throw ToolError(message: "With confirmed, also give expect: the label of the element the user said yes to.")
-            }
-            let labels = [AX.label(el), AX.string(el, kAXTitleAttribute), AX.string(el, kAXDescriptionAttribute), AX.value(el)]
-            guard Gate.matches(expect: expect, labels: labels) else {
-                Log.write("refused pressing \(short(AX.role(el))) \"\(label)\": the user said yes to \"\(expect)\"")
-                throw ToolError(message: "Not done: that element is \(short(AX.role(el))) \"\(label)\", not \"\(expect)\". Run read_window again and ask the user.")
-            }
-        }
+        if confirmed { try checkExpect(args, el, label: label, doing: "pressing") }
         if !confirmed {
             // Judge by the visible title or the accessibility description, not by placeholder or help text.
             let gateLabel = AX.string(el, kAXTitleAttribute) ?? AX.string(el, kAXDescriptionAttribute)
@@ -209,6 +198,31 @@ final class Tools {
         guard err == .success else { throw ToolError(message: "Pressing \"\(label)\" failed (\(err.rawValue)).") }
         Log.write("press \(short(AX.role(el))) \"\(label)\"\(confirmed ? " confirmed" : "")")
         return "Pressed \(short(AX.role(el))) \"\(label)\"."
+    }
+
+    /// The element the call is about: by id from read_window, or by label.
+    private func target(_ args: [String: Any]) throws -> AXUIElement {
+        if let id = args["id"] as? String, !id.isEmpty {
+            guard let e = seen[id] else { throw ToolError(message: "No element \(id); run read_window again.") }
+            return e
+        }
+        if let label = args["label"] as? String, !label.isEmpty {
+            return try find(label: label, app: args["app"] as? String)
+        }
+        throw ToolError(message: "Give id or label.")
+    }
+
+    /// Bind the yes to the element: ids are renumbered on every read_window, so e12 may now be
+    /// something else than what the user agreed to.
+    private func checkExpect(_ args: [String: Any], _ el: AXUIElement, label: String, doing: String) throws {
+        guard let expect = args["expect"] as? String, !expect.isEmpty else {
+            throw ToolError(message: "With confirmed, also give expect: the label of the element the user said yes to.")
+        }
+        let labels = [AX.label(el), AX.string(el, kAXTitleAttribute), AX.string(el, kAXDescriptionAttribute), AX.value(el)]
+        guard Gate.matches(expect: expect, labels: labels) else {
+            Log.write("refused \(doing) \(short(AX.role(el))) \"\(label)\": the user said yes to \"\(expect)\"")
+            throw ToolError(message: "Not done: that element is \(short(AX.role(el))) \"\(label)\", not \"\(expect)\". Run read_window again and ask the user.")
+        }
     }
 
     private func find(label: String, app: String?) throws -> AXUIElement {
@@ -333,22 +347,12 @@ final class Tools {
     private func chooseMenu(_ args: [String: Any]) throws -> String {
         guard let path = args["path"] as? String, !path.isEmpty else { throw ToolError(message: "Give path.") }
         let confirmed = args["confirmed"] as? Bool ?? false
-        let parts = path.split(separator: ">").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let parts = MenuPath.parts(path)
         let running = try runningApp(args["app"] as? String)
         let app = AX.app(running.processIdentifier)
         guard var current = AX.element(app, kAXMenuBarAttribute) else { throw ToolError(message: "No menu bar.") }
         for (i, part) in parts.enumerated() {
-            var items = AX.children(current)
-            if items.count == 1, AX.role(items[0]) == "AXMenu" { items = AX.children(items[0]) }
-            let want = part.lowercased()
-            let stem = want.replacingOccurrences(of: "…", with: "").replacingOccurrences(of: "...", with: "").trimmingCharacters(in: .whitespaces)
-            func title(_ e: AXUIElement) -> String { (AX.string(e, kAXTitleAttribute) ?? "").lowercased() }
-            let prefixed = stem.isEmpty ? [] : items.filter { title($0).hasPrefix(stem) }
-            guard let hit = items.first(where: { title($0) == want }) ?? (prefixed.count == 1 ? prefixed[0] : nil)
-            else {
-                let names = items.compactMap { AX.string($0, kAXTitleAttribute) }.prefix(40).joined(separator: ", ")
-                throw ToolError(message: "No menu item \"\(part)\". Items here: \(names)")
-            }
+            let hit = try menuItem(part, in: current)
             if i == parts.count - 1 {
                 let label = AX.string(hit, kAXTitleAttribute) ?? part
                 let inTerminal = Gate.terminalBundles.contains(running.bundleIdentifier?.lowercased() ?? "")
@@ -364,6 +368,88 @@ final class Tools {
             current = hit
         }
         throw ToolError(message: "Empty path.")
+    }
+
+    /// The item called part in a menu, a menu bar or a submenu.
+    private func menuItem(_ part: String, in menu: AXUIElement) throws -> AXUIElement {
+        let items = AX.menuItems(menu)
+        let titles = items.map { AX.string($0, kAXTitleAttribute) ?? "" }
+        guard let i = MenuPath.index(of: part, in: titles) else {
+            let names = titles.filter { !$0.isEmpty }.prefix(40).joined(separator: ", ")
+            throw ToolError(message: "No menu item \"\(part)\". Items here: \(names)")
+        }
+        return items[i]
+    }
+
+    // MARK: - show_menu
+
+    private func showMenu(_ args: [String: Any]) throws -> String {
+        let confirmed = args["confirmed"] as? Bool ?? false
+        let el = try target(args)
+        let label = AX.label(el) ?? AX.value(el) ?? "(no label)"
+        let what = "\(short(AX.role(el))) \"\(clip(label, 120))\""
+        let parts = MenuPath.parts(args["choose"] as? String ?? "")
+        if args["choose"] != nil && parts.isEmpty { throw ToolError(message: "choose is empty.") }
+        if confirmed { try checkExpect(args, el, label: label, doing: "the context menu of") }
+
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(el, &pid) == .success, let running = NSRunningApplication(processIdentifier: pid) else {
+            throw ToolError(message: "Cannot tell which app that element belongs to. Run read_window again.")
+        }
+        let appName = running.localizedName ?? "the app"
+        guard let owner = AX.menuOwner(el) else {
+            throw ToolError(message: "\(appName) does not offer a context menu for \(what) through accessibility. Look for the same command with choose_menu, or ask the user to right-click.")
+        }
+        guard let shown = ContextMenu(owner: owner, app: AX.app(pid), pid: pid), let menu = shown.menu else {
+            throw ToolError(message: "No context menu appeared for \(what) in \(appName).")
+        }
+        var chosen = false
+        defer {
+            if !chosen && !shown.close() { Log.write("the context menu of \(what) in \(appName) may still be open") }
+        }
+        Log.write("context menu of \(what) in \(appName)")
+        let selected = AX.selectedWith(el)
+
+        guard !parts.isEmpty else {
+            var lines = [Tools.screenNote, "Context menu of \(what) in \(appName) (closed again after reading):"]
+            if selected > 1 { lines.append("Note: \(selected) items are selected, so this menu acts on all of them.") }
+            for item in AX.menuItems(menu) {
+                guard let title = AX.string(item, kAXTitleAttribute) else { continue }
+                var line = "- \(clip(title, 120))"
+                if !AX.children(item).isEmpty { line += " >" }
+                if AX.bool(item, kAXEnabledAttribute) == false { line += " (disabled)" }
+                lines.append(line)
+            }
+            if lines.count == 2 { lines.append("(no readable items)") }
+            return lines.joined(separator: "\n")
+        }
+
+        var item = menu
+        for part in parts { item = try menuItem(part, in: item) }
+        let title = AX.string(item, kAXTitleAttribute) ?? parts[parts.count - 1]
+        let path = (parts.dropLast() + [title]).joined(separator: " > ")
+        let inTerminal = Gate.terminalBundles.contains(running.bundleIdentifier?.lowercased() ?? "")
+        if let why = Gate.menu(label: title, inTerminal: inTerminal) {
+            if !confirmed { try refuse("choosing \(path) in the context menu of \(what) in \(appName)", why: why) }
+            // The yes was for one element; the menu would act on the whole selection.
+            if selected > 1 {
+                Log.write("refused choosing \(path) for \(what) in \(appName): \(selected) items are selected")
+                throw ToolError(message: "Not done: \(selected) items are selected in \(appName), and \(path) would act on all of them, not only on \(what). Ask the user to select only that item.")
+            }
+        }
+        if AX.bool(item, kAXEnabledAttribute) == false { throw ToolError(message: "\"\(title)\" is disabled now.") }
+        if !AX.children(item).isEmpty { throw ToolError(message: "\"\(title)\" opens a submenu. Give the full path, e.g. \"\(title) > item\".") }
+        guard !Switch.stopped else { throw ToolError(message: "Paddle was stopped, so nothing was chosen.") }
+        let err = AX.press(item)
+        // cannotComplete: the item was sent, but the app was too busy with it to answer in time.
+        guard err == .success || err == .cannotComplete else {
+            throw ToolError(message: "Choosing \"\(title)\" failed (\(err.rawValue)).")
+        }
+        chosen = true
+        shown.finish()
+        Log.write("context menu \(appName): \(path) on \(what)\(confirmed ? " confirmed" : "")")
+        return "Chose \(path) in the context menu of \(what) in \(appName)."
+            + (err == .success ? "" : " The app did not answer in time: check the result with read_window.")
     }
 
     // MARK: - open

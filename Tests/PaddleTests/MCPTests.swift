@@ -33,7 +33,7 @@ final class MCPTests: XCTestCase {
         XCTAssertTrue((info?["instructions"] as? String ?? "").contains("expect"))
         let tools = (result(replies, id: 2)?["tools"] as? [[String: Any]]) ?? []
         XCTAssertEqual(Set(tools.compactMap { $0["name"] as? String }),
-                       ["where_am_i", "read_window", "press", "type_into", "choose_menu", "open"])
+                       ["where_am_i", "read_window", "press", "type_into", "choose_menu", "show_menu", "open"])
         let press = tools.first { $0["name"] as? String == "press" }
         let props = ((press?["inputSchema"] as? [String: Any])?["properties"] as? [String: Any]) ?? [:]
         XCTAssertNotNil(props["expect"])
@@ -72,6 +72,8 @@ final class MCPTests: XCTestCase {
             ("press", ["id": "e1", "confirmed": true, "expect": "OK"]),
             ("type_into", ["text": "hi"]),
             ("choose_menu", ["path": "Edit > Copy"]),
+            ("show_menu", ["id": "e1"]),
+            ("show_menu", ["id": "e1", "choose": "Copy"]),
         ]
         let replies = session(calls.enumerated().map { i, c in
             ["jsonrpc": "2.0", "id": i + 1, "method": "tools/call", "params": ["name": c.0, "arguments": c.1]]
