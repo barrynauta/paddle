@@ -22,6 +22,19 @@ final class PressGateTests: XCTestCase {
         }
     }
 
+    func testTextInsideARowCellOrTabCounts() {
+        for role in ["AXRow", "AXCell", "AXTab"] {
+            XCTAssertNotNil(Gate.press(role: role, subrole: nil, label: nil, url: nil, inner: "Delete account"), role)
+            XCTAssertNotNil(Gate.press(role: role, subrole: nil, label: nil, url: nil, inner: "Verwijderen"), role)
+            XCTAssertNil(Gate.press(role: role, subrole: nil, label: nil, url: nil, inner: "Invoice March"), role)
+        }
+    }
+
+    func testTheToolTextDoesNotPromiseForward() {
+        XCTAssertNotNil(Gate.press(role: "AXButton", subrole: nil, label: "Forward", url: nil))
+        XCTAssertFalse(Tools.list.description.contains("Back, Forward"))
+    }
+
     func testOtherLanguagesNeedYesOnButtons() {
         for l in ["Trimite", "Șterge", "Envoyer", "Supprimer", "Verzenden", "Annuleren", "Abbrechen", "Cancelar", "Weiter"] {
             needsYes("AXButton", l)
