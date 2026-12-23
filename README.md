@@ -1,5 +1,7 @@
 # Paddle
 
+[![License](https://img.shields.io/github/license/barrynauta/paddle)](LICENSE) ![Platform](https://img.shields.io/badge/platform-macOS%2013%2B-lightgrey?logo=apple) ![Swift](https://img.shields.io/badge/Swift-5.9-F05138?logo=swift&logoColor=white) [![Release](https://img.shields.io/github/v/release/barrynauta/paddle)](https://github.com/barrynauta/paddle/releases) [![Claude Code](https://img.shields.io/badge/Claude_Code-D97757?logo=claude&logoColor=white)](https://claude.com/claude-code)
+
 <img src="docs/logo.png" width="220" alt="Paddle: a duckling typing on a keyboard and clicking a mouse">
 
 Desktop hands for Claude Code on macOS. Paddle is a small MCP server that lets Claude see and operate the apps on your Mac through the accessibility tree (the same data VoiceOver uses), not through screenshots.
