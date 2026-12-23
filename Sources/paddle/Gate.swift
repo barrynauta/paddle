@@ -39,8 +39,10 @@ enum Gate {
     }
 
     /// Why pressing this element needs the user's yes, or nil when it may go ahead.
-    static func press(role: String, subrole: String?, label: String?, url: URL?) -> String? {
+    /// inner is the text inside the element (a row or cell keeps its words in child elements, not in its own title).
+    static func press(role: String, subrole: String?, label: String?, url: URL?, inner: String? = nil) -> String? {
         if hasRiskyWord(label) { return "its label looks like an action that is hard to undo" }
+        if hasRiskyWord(inner) { return "its text looks like an action that is hard to undo" }
         if let subrole, safeSubroles.contains(subrole) { return nil }
         if safeRoles.contains(role) { return nil }
         if role == "AXRadioButton" && subrole == "AXTabButton" { return nil }
@@ -272,6 +274,8 @@ enum Gate {
         check("link to shortcuts://", press(role: "AXLink", subrole: nil, label: "Open", url: URL(string: "shortcuts://run-shortcut?name=x")), free: false)
         check("link \"Unsubscribe\"", press(role: "AXLink", subrole: nil, label: "Unsubscribe", url: web), free: false)
         check("tab \"Delete account\"", press(role: "AXTab", subrole: nil, label: "Delete account", url: nil), free: false)
+        check("row with the text \"Delete account\" in a child", press(role: "AXRow", subrole: nil, label: nil, url: nil, inner: "Delete account"), free: false)
+        check("row with the text \"Invoice March\" in a child", press(role: "AXRow", subrole: nil, label: nil, url: nil, inner: "Invoice March"), free: true)
         // Navigation that passes.
         for l in ["Back", "Next", "Previous", "Cancel", "Close", "Show more", "Zoom In"] {
             check("button \"\(l)\"", press(role: "AXButton", subrole: nil, label: l, url: nil), free: true)

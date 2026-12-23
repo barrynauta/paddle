@@ -29,7 +29,7 @@ final class Tools {
              ["app": ["type": "string", "description": "App name, e.g. Mail. Default: the front app."],
               "max": ["type": "integer", "description": "Most elements to return. Default 150."]]),
         tool("press",
-             "Press a button, link, tab or checkbox by id from read_window or by its label. Without confirmed, Paddle only presses things that move around: tabs, disclosure triangles, pop-up menus, list rows, links to web pages, the window buttons, and buttons labelled Back, Forward, Next, Previous, Cancel, Close and a few more (English labels only). Everything else needs confirmed true: other buttons (OK, Allow, Save, Send, ...), icon-only buttons, checkboxes, switches, links that only run a script on the page, and labels in other languages. With confirmed true, also give expect: the label the user said yes to; Paddle presses only when the element still has that label. " + yesRule,
+             "Press a button, link, tab or checkbox by id from read_window or by its label. Without confirmed, Paddle only presses things that move around: tabs, disclosure triangles, pop-up menus, list rows, links to web pages, the window buttons, and buttons labelled Back, Next, Previous, Cancel, Close and a few more (English labels only). Everything else needs confirmed true: other buttons (OK, Allow, Save, Send, ...), icon-only buttons, checkboxes, switches, links that only run a script on the page, and labels in other languages. With confirmed true, also give expect: the label the user said yes to; Paddle presses only when the element still has that label. " + yesRule,
              ["id": ["type": "string"], "label": ["type": "string"],
               "app": ["type": "string", "description": "Search this app when pressing by label."],
               "confirmed": ["type": "boolean"],
@@ -190,7 +190,7 @@ final class Tools {
             // Judge by the visible title or the accessibility description, not by placeholder or help text.
             let gateLabel = AX.string(el, kAXTitleAttribute) ?? AX.string(el, kAXDescriptionAttribute)
             let url = AX.attr(el, "AXURL") as? URL
-            if let why = Gate.press(role: AX.role(el), subrole: AX.subrole(el), label: gateLabel, url: url) {
+            if let why = Gate.press(role: AX.role(el), subrole: AX.subrole(el), label: gateLabel, url: url, inner: innerText(el)) {
                 try refuse("pressing \(short(AX.role(el))) \"\(label)\"", why: why)
             }
         }
@@ -198,6 +198,23 @@ final class Tools {
         guard err == .success else { throw ToolError(message: "Pressing \"\(label)\" failed (\(err.rawValue)).") }
         Log.write("press \(short(AX.role(el))) \"\(label)\"\(confirmed ? " confirmed" : "")")
         return "Pressed \(short(AX.role(el))) \"\(label)\"."
+    }
+
+    /// The words inside an element: titles, descriptions and text values of its children, a few levels deep.
+    /// A row, cell or tab shows its label this way, so the risky-word check reads them too.
+    private func innerText(_ el: AXUIElement) -> String? {
+        var words: [String] = []
+        var seen = 0
+        func walk(_ e: AXUIElement, depth: Int) {
+            guard depth < 4, seen < 60 else { return }
+            for c in AX.children(e) {
+                seen += 1
+                for w in [AX.string(c, kAXTitleAttribute), AX.string(c, kAXDescriptionAttribute), AX.value(c)] { if let w { words.append(w) } }
+                walk(c, depth: depth + 1)
+            }
+        }
+        walk(el, depth: 0)
+        return words.isEmpty ? nil : words.joined(separator: " ")
     }
 
     /// The element the call is about: by id from read_window, or by label.
