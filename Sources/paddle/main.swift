@@ -4,7 +4,7 @@ import ApplicationServices
 // Paddle: desktop hands for Claude Code. An MCP server over stdio that reads and
 // operates the macOS desktop through the accessibility tree, not screenshots.
 
-let version = "0.3.0"
+let version = "1.1.0"
 
 enum Paths {
     /// PADDLE_HOME moves the stop switch and the log elsewhere (tests); otherwise your home folder.
