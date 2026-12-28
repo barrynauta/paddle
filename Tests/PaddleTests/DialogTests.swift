@@ -118,7 +118,7 @@ final class DialogTests: XCTestCase {
             _ = s.next()
             s.send(["id": 1, "method": "tools/list"])
             let tools = (s.next()?["result"] as? [String: Any])?["tools"] as? [[String: Any]] ?? []
-            XCTAssertEqual(tools.count, 7)
+            XCTAssertEqual(tools.count, 8)
             let has = tools.contains { (($0["inputSchema"] as? [String: Any])?["properties"] as? [String: Any])?["confirmed"] != nil }
             XCTAssertEqual(has, offered, "\(capabilities)")
             s.close()
