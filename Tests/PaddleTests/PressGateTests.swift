@@ -32,7 +32,7 @@ final class PressGateTests: XCTestCase {
 
     func testTheToolTextDoesNotPromiseForward() {
         XCTAssertNotNil(Gate.press(role: "AXButton", subrole: nil, label: "Forward", url: nil))
-        XCTAssertFalse(Tools.list.description.contains("Back, Forward"))
+        XCTAssertFalse(Tools.list(dialog: false).description.contains("Back, Forward"))
     }
 
     func testOtherLanguagesNeedYesOnButtons() {
