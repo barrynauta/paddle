@@ -8,6 +8,7 @@ final class Tools {
     /// Elements from the last read_window, by short id (e1, e2, ...).
     private var seen: [String: AXUIElement] = [:]
     private var lastId = 0
+    private var stuck = StuckPresses()
 
     static let interesting: Set<String> = [
         "AXButton", "AXMenuButton", "AXPopUpButton", "AXCheckBox", "AXRadioButton", "AXLink",
@@ -37,7 +38,7 @@ final class Tools {
              ["app": ["type": "string", "description": "App name, e.g. Mail. Default: the front app."],
               "max": ["type": "integer", "description": "Most elements to return. Default 150."]]),
         tool("press",
-             "Press a button, link, tab or checkbox by id from read_window or by its label. Without the user's yes, Paddle only presses things that move around: tabs, disclosure triangles, pop-up menus, list rows, links to web pages, the window buttons, and buttons labelled Back, Next, Previous, Cancel, Close and a few more (English labels only). Everything else needs a yes: other buttons (OK, Allow, Save, Send, ...), icon-only buttons, checkboxes, switches, links that only run a script on the page, and labels in other languages.\(bound) When a press certainly does nothing in a web page, Paddle clicks the element once with the mouse; when it cannot tell, it says so and does not try again, and neither should you. \(afterNote) \(rule)",
+             "Press a button, link, tab or checkbox by id from read_window or by its label. Without the user's yes, Paddle only presses things that move around: tabs, disclosure triangles, pop-up menus, list rows, links to web pages, the window buttons, and buttons labelled Back, Next, Previous, Cancel, Close and a few more (English labels only). Everything else needs a yes: other buttons (OK, Allow, Save, Send, ...), icon-only buttons, checkboxes, switches, links that only run a script on the page, and labels in other languages.\(bound) When a press certainly does nothing in a web page, Paddle clicks the element once with the mouse; when it cannot tell, it says so and does not try again, and neither should you. After three presses that changed nothing, Paddle refuses that element. \(afterNote) \(rule)",
              ["id": ["type": "string"], "label": ["type": "string"],
               "app": ["type": "string", "description": "Search this app when pressing by label."]].merging(confirmed) { a, _ in a }.merging(expect) { a, _ in a }),
         tool("type_into",
@@ -230,6 +231,7 @@ final class Tools {
 
     /// What the action changed: only what appeared and what is gone. Another window or page is given in full, up to a limit.
     private func report(_ change: Screen.Change, from before: Screen, to after: Screen, in running: NSRunningApplication) -> String {
+        if change.any { stuck.changed(running.processIdentifier) }
         let name = running.localizedName ?? "the app"
         var out: [String] = []
         if change.leftFront {
@@ -377,13 +379,21 @@ final class Tools {
         let label = AX.label(el) ?? AX.value(el) ?? "(no label)"
         let what = "\(short(AX.role(el))) \"\(label)\""
         if needsExpect(args, confirmed) { try checkExpect(args, el, label: label, doing: "pressing") }
+        let running = try owner(el)
+        // Before the question, so nobody has to answer for a press that will not happen.
+        if stuck.refuses(el, pid: running.processIdentifier, what: what, isAlive: isAlive, place: {
+            let now = look(running, window: AX.element(el, kAXWindowAttribute))
+            return StuckPresses.Place(window: now.window, page: now.page)
+        }) {
+            Log.write("refused pressing \(what): it changed nothing \(StuckPresses.limit) times")
+            throw ToolError(message: "Not done: pressing \(what) has changed nothing \(StuckPresses.limit) times, so Paddle does not press it again as long as nothing else changes in \(running.localizedName ?? "the app"). Do not look for another way to press it. Look with read_window for what is missing, or ask the user.")
+        }
         let why = pressGate(el)
         if let why {
             let doing = "pressing \(what)"
             try needYes(doing, "press the \(short(AX.role(el))) \(Question.quoted(label)) \(place(el))", why: why, confirmed: confirmed)
             if ask != nil { try stillThere(el, label: label, doing: doing) }
         }
-        let running = try owner(el)
         let before = look(running, window: AX.element(el, kAXWindowAttribute), wake: true)
         // Reading the window took a moment: it must still be the element that was judged.
         let unchanged = { (AX.label(el) ?? AX.value(el) ?? "(no label)") == label && self.pressGate(el) == why }
@@ -407,10 +417,13 @@ final class Tools {
             return "Pressed \(what)." + (err == .success ? "" : " The app answered with an error (\(err.rawValue)), but the window changed.")
                 + "\n" + report(change, from: before, to: after, in: running)
         case .unsure(let reason):
+            count(change, el, what, pid: running.processIdentifier, at: before)
             return try unsure(what, reason, error: err)
         case .clickInstead:
             break
         }
+        count(change, el, what, pid: running.processIdentifier, at: before)  // one press, also when a click follows
+        guard !Switch.stopped else { return try unsure(what, "Paddle was stopped before it could click", error: err) }
         guard raise(el, pid: running.processIdentifier) else {
             return try unsure(what, "a real click was not possible: \(running.localizedName ?? "its app") did not come to the front", error: err)
         }
@@ -418,6 +431,8 @@ final class Tools {
         // Coming to the front moves the focus by itself, so that is no sign here.
         (after, change) = settle(running, since: before, quiet: wasInFront ? 0.3 : 1.5, related: wasInFront ? related : { _ in true })
         if change.any { return "Pressed \(what).\n" + report(change, from: before, to: after, in: running) }
+        // Judged again: what is seen now may be too large to compare, and then no change found means nothing.
+        guard change.compared || !offersPress else { return try unsure(what, "the window is too large to compare", error: err) }
         let ready = after
         let pid = running.processIdentifier
         let notClicked = RealClick(frame: { AX.frame(el) }, isOnTop: { AX.isOnTop(el, at: $0) }, appInFront: { AX.frontPid() == pid },
@@ -429,9 +444,20 @@ final class Tools {
         Log.write("real click on \(what), because the press did nothing\(mark(confirmed))")
         (after, change) = settle(running, since: ready, quiet: 2, related: related)
         noEffect = !change.any
+        if !change.any && !change.compared {
+            return "Clicked \(what) with the mouse, because it has no press action. The window is too large to say what changed; use read_window."
+        }
         return change.any
             ? "Clicked \(what) with the mouse, because pressing it did nothing.\n" + report(change, from: ready, to: after, in: running)
             : "Pressed \(what) and then clicked it with the mouse, but nothing visible changed. Do not repeat it: look with read_window or ask the user."
+    }
+
+    private func isAlive(_ el: AXUIElement) -> Bool { AX.string(el, kAXRoleAttribute) != nil }
+
+    /// Keeps the count of presses without effect. A window that could not be compared does not count.
+    private func count(_ change: Screen.Change, _ el: AXUIElement, _ what: String, pid: pid_t, at screen: Screen) {
+        guard !change.any, change.compared else { return }
+        stuck.nothing(el, pid: pid, what: what, place: .init(window: screen.window, page: screen.page), isAlive: isAlive)
     }
 
     /// The press had no visible effect and Paddle cannot tell whether it worked. It never acts twice then.
