@@ -177,6 +177,7 @@ final class Tools {
         guard let window = AX.window(of: app) else {
             throw ToolError(message: "\(running.localizedName ?? "The app") has no open window.")
         }
+        WebAccess.shared.prepare(running, window: window)
         seen = [:]
         var out: [String] = []
         var visited = 0
@@ -303,6 +304,7 @@ final class Tools {
         guard let window = AX.window(of: AX.app(running.processIdentifier)) else {
             throw ToolError(message: "No open window.")
         }
+        WebAccess.shared.prepare(running, window: window)
         let want = label.lowercased()
         var exact: [AXUIElement] = [], partial: [AXUIElement] = []
         var visited = 0
