@@ -57,6 +57,15 @@ final class Tools {
         tool("open",
              "Open an app by name, a file or folder by path, or a URL. Without a yes: apps in /Applications (not Terminal, Script Editor and similar), http and https links with a short address, mailto: with only an address (opens an empty draft), documents and folders. Other links (tel:, facetime:, shortcuts:, ...), links carrying more than 200 characters of data, mailto: with a subject or body, scripts or programs given by path (.app, .command, .sh, .workflow, .term, executable files, aliases to them, files that open in Terminal or Script Editor) need a yes. \(rule)",
              ["target": ["type": "string"]].merging(confirmed) { a, _ in a }, required: ["target"]),
+        tool("steps",
+             "Do up to \(Steps.limit) actions in one call, in order. Each step is one of the tools \(Steps.tools.joined(separator: ", ")) with its own arguments, e.g. {\"tool\": \"press\", \"label\": \"Next\"}. Every step follows the rules of its tool, checked just before it runs, and each step that needs a yes gets its own. Paddle stops at the first step that fails, is refused or visibly does nothing, and says what was done and what was not. Use ids from before the call only for elements that are still there; use label for something an earlier step opens. \(rule)",
+             ["steps": ["type": "array", "minItems": 1, "maxItems": Steps.limit,
+                        "items": ["type": "object", "required": ["tool"],
+                                  "properties": (["tool": ["type": "string", "enum": Steps.tools], "id": ["type": "string"], "label": ["type": "string"],
+                                                  "app": ["type": "string"], "text": ["type": "string"], "append": ["type": "boolean"],
+                                                  "path": ["type": "string"], "choose": ["type": "string"], "target": ["type": "string"]] as [String: Any])
+                                    .merging(confirmed) { a, _ in a }.merging(expect) { a, _ in a }] as [String: Any]] as [String: Any]],
+             required: ["steps"]),
         ]
     }
 
@@ -118,14 +127,16 @@ final class Tools {
     // MARK: - dispatch
 
     func call(_ name: String, _ args: [String: Any]) throws -> String {
-        let acting = ["press", "type_into", "choose_menu", "show_menu", "open"].contains(name)
+        let acting = ["press", "type_into", "choose_menu", "show_menu", "open", "steps"].contains(name)
         if acting && Switch.stopped {
             throw ToolError(message: "Paddle is stopped (run `paddle start` to allow actions again).")
         }
-        if name != "open" && !AXIsProcessTrusted() {
+        if name != "open" && name != "steps" && !AXIsProcessTrusted() {
             throw ToolError(message: "Paddle has no Accessibility permission. The user must allow the terminal app that runs Claude Code in System Settings > Privacy & Security > Accessibility, then restart Claude Code.")
         }
+        noEffect = false
         switch name {
+        case "steps": return try steps(args)
         case "where_am_i": return whereAmI()
         case "read_window": return try readWindow(app: args["app"] as? String, max: args["max"] as? Int ?? 150)
         case "press": return try press(args)
@@ -135,6 +146,30 @@ final class Tools {
         case "open": return try open(args["target"] as? String ?? "", confirmed: args["confirmed"] as? Bool ?? false)
         default: throw ToolError(message: "unknown tool \(name)")
         }
+    }
+
+    // MARK: - steps
+
+    /// Whether the client took the call back or went away. Asked between steps.
+    var withdrawn: (() -> Bool)?
+    /// The last action visibly did nothing, or Paddle cannot tell.
+    private var noEffect = false
+    /// More than 1 while the answer is one of several, and so has to be shorter.
+    private var share = 1
+
+    private func steps(_ args: [String: Any]) throws -> String {
+        let list = try Steps.parse(args["steps"])
+        Log.write("steps: \(list.count) in one call")
+        defer { share = 1 }
+        return try Steps.run(list, stopped: {
+            if Switch.stopped { return "Paddle was stopped" }
+            return self.withdrawn?() == true ? "Claude Code took the request back" : nil
+        }, act: { i, step in
+            // Through call(), so a step meets every check that the same call on its own would.
+            self.share = i == list.count - 1 ? 1 : Report.between
+            let text = try self.call(step.tool, step.arguments)
+            return (text, self.noEffect)
+        })
     }
 
     // MARK: - apps
@@ -207,7 +242,7 @@ final class Tools {
                 out.append("The window is closed; \(name) has no open window.")
             } else {
                 var part = after
-                part.items = Array(after.items.prefix(Report.fitting(after.items.map(\.text), items: Report.fullItems, chars: Report.fullChars)))
+                part.items = Array(after.items.prefix(Report.fitting(after.items.map(\.text), items: Report.fullItems / share, chars: Report.fullChars / share)))
                 part.complete = after.complete && part.items.count == after.items.count
                 out.append((change.otherWindow ? "This is another window now." : "This is another page now.") + "\n" + inFull(part, of: running))
             }
@@ -222,9 +257,9 @@ final class Tools {
         let lost = Set(before.items.map { Screen.Key(element: $0.element) }).subtracting(there)
         seen = seen.filter { !lost.contains(Screen.Key(element: $0.value)) }
         let new = change.appeared.map { after.items[$0] }
-        let shown = new.prefix(Report.fitting(new.map(\.text))).map(numbered)
+        let shown = new.prefix(Report.fitting(new.map(\.text), items: Report.maxItems / share, chars: Report.maxChars / share)).map(numbered)
         out.append(Report.list("Appeared", shown, of: new.count))
-        out.append(Report.list("Gone", Array(change.gone.prefix(Report.fitting(change.gone, items: 30, chars: 2000))), of: change.gone.count))
+        out.append(Report.list("Gone", Array(change.gone.prefix(Report.fitting(change.gone, items: 30 / share, chars: 2000 / share))), of: change.gone.count))
         if change.focusMoved, let f = after.focus, let line = describe(f, role: AX.role(f)) {
             out.append("Focus is now on: \(numbered(Screen.Item(text: line, element: f)))")
         }
@@ -393,6 +428,7 @@ final class Tools {
         }
         Log.write("real click on \(what), because the press did nothing\(mark(confirmed))")
         (after, change) = settle(running, since: ready, quiet: 2, related: related)
+        noEffect = !change.any
         return change.any
             ? "Clicked \(what) with the mouse, because pressing it did nothing.\n" + report(change, from: ready, to: after, in: running)
             : "Pressed \(what) and then clicked it with the mouse, but nothing visible changed. Do not repeat it: look with read_window or ask the user."
@@ -400,6 +436,7 @@ final class Tools {
 
     /// The press had no visible effect and Paddle cannot tell whether it worked. It never acts twice then.
     private func unsure(_ what: String, _ reason: String, error: AXError) throws -> String {
+        noEffect = true
         Log.write("no visible effect of pressing \(what): \(reason)")
         let text = "nothing visible changed and Paddle cannot tell whether it worked: \(reason). It did not try a second time. Check with read_window or ask the user before you press it again."
         guard error == .success || error == .cannotComplete else { throw ToolError(message: "Pressing \(what) failed: \(text)") }

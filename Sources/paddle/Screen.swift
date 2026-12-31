@@ -100,6 +100,8 @@ enum Report {
     static let maxItems = 60, maxChars = 5000
     /// For a window or page that is another one and so is given in full.
     static let fullItems = 80, fullChars = 6000
+    /// Between the steps of one call these limits are divided by this: Claude cannot act on them before the end anyway.
+    static let between = 4
 
     /// How many of these lines fit.
     static func fitting(_ lines: [String], items: Int = maxItems, chars: Int = maxChars) -> Int {
