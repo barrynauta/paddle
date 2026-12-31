@@ -7,6 +7,7 @@ struct ToolError: Error { let message: String }
 final class Tools {
     /// Elements from the last read_window, by short id (e1, e2, ...).
     private var seen: [String: AXUIElement] = [:]
+    private var lastId = 0
 
     static let interesting: Set<String> = [
         "AXButton", "AXMenuButton", "AXPopUpButton", "AXCheckBox", "AXRadioButton", "AXLink",
@@ -36,7 +37,7 @@ final class Tools {
              ["app": ["type": "string", "description": "App name, e.g. Mail. Default: the front app."],
               "max": ["type": "integer", "description": "Most elements to return. Default 150."]]),
         tool("press",
-             "Press a button, link, tab or checkbox by id from read_window or by its label. Without the user's yes, Paddle only presses things that move around: tabs, disclosure triangles, pop-up menus, list rows, links to web pages, the window buttons, and buttons labelled Back, Next, Previous, Cancel, Close and a few more (English labels only). Everything else needs a yes: other buttons (OK, Allow, Save, Send, ...), icon-only buttons, checkboxes, switches, links that only run a script on the page, and labels in other languages.\(bound) \(rule)",
+             "Press a button, link, tab or checkbox by id from read_window or by its label. Without the user's yes, Paddle only presses things that move around: tabs, disclosure triangles, pop-up menus, list rows, links to web pages, the window buttons, and buttons labelled Back, Next, Previous, Cancel, Close and a few more (English labels only). Everything else needs a yes: other buttons (OK, Allow, Save, Send, ...), icon-only buttons, checkboxes, switches, links that only run a script on the page, and labels in other languages.\(bound) When a press certainly does nothing in a web page, Paddle clicks the element once with the mouse; when it cannot tell, it says so and does not try again, and neither should you. \(rule)",
              ["id": ["type": "string"], "label": ["type": "string"],
               "app": ["type": "string", "description": "Search this app when pressing by label."]].merging(confirmed) { a, _ in a }.merging(expect) { a, _ in a }),
         tool("type_into",
@@ -178,34 +179,96 @@ final class Tools {
             throw ToolError(message: "\(running.localizedName ?? "The app") has no open window.")
         }
         WebAccess.shared.prepare(running, window: window)
+        return Tools.screenNote + "\n" + inFull(read(window, max: max, maxChars: 12000), of: running)
+    }
+
+    /// The whole window as text, with new ids. Ids are never used twice, so an old one cannot mean another element.
+    private func inFull(_ screen: Screen, of running: NSRunningApplication) -> String {
         seen = [:]
-        var out: [String] = []
-        var visited = 0
-        var chars = 0
+        let lines = screen.items.map(numbered)
+        var head = "App: \(running.localizedName ?? "?"), window: \(screen.title), \(lines.count) elements"
+        if !screen.complete { head += " (cut off; ask with a larger max or a narrower app)" }
+        if lines.isEmpty { head += "\nNothing readable: this app may not expose its interface. Try where_am_i, or ask the user." }
+        return head + "\n" + lines.joined(separator: "\n")
+    }
+
+    private func numbered(_ item: Screen.Item) -> String {
+        let id = seen.first { CFEqual($0.value, item.element) }?.key ?? {
+            lastId += 1
+            return "e\(lastId)"
+        }()
+        seen[id] = item.element
+        return "\(id) \(item.text)\(item.focused ? " (focused)" : "")"
+    }
+
+    /// Reads one window, up to these limits.
+    private func read(_ window: AXUIElement, max: Int, maxChars: Int) -> Screen {
+        var s = Screen()
+        s.window = window
+        s.title = AX.string(window, kAXTitleAttribute) ?? "(no title)"
+        var visited = 0, chars = 0
+        let end = Date().addingTimeInterval(4)
         func walk(_ el: AXUIElement, depth: Int) {
-            guard visited < 6000, out.count < max, chars < 12000, depth < 60 else { return }
+            guard depth < 60 else { return }
+            guard visited < 6000, s.items.count < max, chars < maxChars, Date() < end else { s.complete = false; return }
             visited += 1
             let role = AX.role(el)
-            if Tools.interesting.contains(role) {
-                if let line = describe(el, role: role, depth: depth) {
-                    let id = "e\(seen.count + 1)"
-                    seen[id] = el
-                    let text = "\(id) \(line)"
-                    out.append(text)
-                    chars += text.count
-                }
+            if role == "AXWebArea", s.page == nil, let url = AX.attr(el, "AXURL") as? URL {
+                s.page = url.absoluteString.components(separatedBy: "#")[0]
+            }
+            if Tools.interesting.contains(role), let line = describe(el, role: role) {
+                s.items.append(Screen.Item(text: line, element: el, focused: AX.bool(el, kAXFocusedAttribute) == true))
+                chars += line.count + 5
             }
             for c in AX.children(el) { walk(c, depth: depth + 1) }
         }
         walk(window, depth: 0)
-        let title = AX.string(window, kAXTitleAttribute) ?? "(no title)"
-        var head = "\(Tools.screenNote)\nApp: \(running.localizedName ?? "?"), window: \(title), \(out.count) elements"
-        if out.count >= max || chars >= 12000 { head += " (cut off; ask with a larger max or a narrower app)" }
-        if out.isEmpty { head += "\nNothing readable: this app may not expose its interface. Try where_am_i, or ask the user." }
-        return head + "\n" + out.joined(separator: "\n")
+        return s
     }
 
-    private func describe(_ el: AXUIElement, role: String, depth: Int) -> String? {
+    /// The state of an app, to compare before and after an action. window: the one acted on, when it is not the active one.
+    private func look(_ running: NSRunningApplication, window: AXUIElement? = nil, wake: Bool = false) -> Screen {
+        let app = AX.app(running.processIdentifier)
+        let active = AX.window(of: app)
+        var s = Screen()
+        if let w = window ?? active {
+            if wake { WebAccess.shared.prepare(running, window: w) }
+            s = read(w, max: 3000, maxChars: 400_000)
+        }
+        s.active = active
+        s.windows = (AX.attr(app, kAXWindowsAttribute) as? [AXUIElement])?.count ?? 0
+        s.focus = AX.element(app, kAXFocusedUIElementAttribute)
+        s.frontPid = AX.frontPid()
+        s.clipboard = NSPasteboard.general.changeCount
+        return s
+    }
+
+    /// Looks until something changed and then stood still, or until nothing changed for `quiet` seconds.
+    private func settle(_ running: NSRunningApplication, since before: Screen, quiet: TimeInterval,
+                        related: (AXUIElement) -> Bool = { _ in false }) -> (screen: Screen, change: Screen.Change) {
+        let pid = running.processIdentifier
+        let start = Date()
+        var last: Screen?
+        while true {
+            usleep(120_000)
+            // Another window came to the front of the app: that one is the result. Otherwise the same window again.
+            let active = AX.window(of: AX.app(pid))
+            let other = !Screen.same(active, before.active) || before.window.map { AX.string($0, kAXRoleAttribute) == nil } ?? true
+            let now = look(running, window: other ? active : before.window)
+            let change = before.change(to: now, pid: pid, related: related)
+            let took = Date().timeIntervalSince(start)
+            if change.any {
+                if let last, !last.change(to: now, pid: pid).any { return (now, change) }
+                if took > quiet + 2 { return (now, change) }
+                last = now
+            } else {
+                last = nil
+                if took > quiet { return (now, change) }
+            }
+        }
+    }
+
+    private func describe(_ el: AXUIElement, role: String) -> String? {
         let label = AX.label(el)
         let secure = AX.isSecure(el)
         let value = secure ? nil : AX.value(el)
@@ -221,7 +284,6 @@ final class Tools {
         if let label { s += " \"\(clip(label, 120))\"" }
         if secure { s += " (password, not read)" } else if let value { s += " = \"\(clip(value, 200))\"" }
         if AX.bool(el, kAXEnabledAttribute) == false { s += " (disabled)" }
-        if AX.bool(el, kAXFocusedAttribute) == true { s += " (focused)" }
         return s
     }
 
@@ -235,21 +297,85 @@ final class Tools {
         let confirmed = args["confirmed"] as? Bool ?? false
         let el = try target(args)
         let label = AX.label(el) ?? AX.value(el) ?? "(no label)"
+        let what = "\(short(AX.role(el))) \"\(label)\""
         if needsExpect(args, confirmed) { try checkExpect(args, el, label: label, doing: "pressing") }
-        do {
-            // Judge by the visible title or the accessibility description, not by placeholder or help text.
-            let gateLabel = AX.string(el, kAXTitleAttribute) ?? AX.string(el, kAXDescriptionAttribute)
-            let url = AX.attr(el, "AXURL") as? URL
-            if let why = Gate.press(role: AX.role(el), subrole: AX.subrole(el), label: gateLabel, url: url, inner: innerText(el)) {
-                let doing = "pressing \(short(AX.role(el))) \"\(label)\""
-                try needYes(doing, "press the \(short(AX.role(el))) \(Question.quoted(label)) \(place(el))", why: why, confirmed: confirmed)
-                if ask != nil { try stillThere(el, label: label, doing: doing) }
-            }
+        let why = pressGate(el)
+        if let why {
+            let doing = "pressing \(what)"
+            try needYes(doing, "press the \(short(AX.role(el))) \(Question.quoted(label)) \(place(el))", why: why, confirmed: confirmed)
+            if ask != nil { try stillThere(el, label: label, doing: doing) }
         }
+        let running = try owner(el)
+        let before = look(running, window: AX.element(el, kAXWindowAttribute), wake: true)
+        // Reading the window took a moment: it must still be the element that was judged.
+        let unchanged = { (AX.label(el) ?? AX.value(el) ?? "(no label)") == label && self.pressGate(el) == why }
+        guard !Switch.stopped else { throw ToolError(message: "Paddle was stopped, so nothing was pressed.") }
+        guard unchanged() else {
+            Log.write("refused pressing \(what): it changed just before the press")
+            throw ToolError(message: "Not done: the element changed just before the press. Run read_window again.")
+        }
+        let wasInFront = before.frontPid == running.processIdentifier
+        let offersPress = AX.actions(el).contains(kAXPressAction)
         let err = AX.press(el)
-        guard err == .success else { throw ToolError(message: "Pressing \"\(label)\" failed (\(err.rawValue)).") }
-        Log.write("press \(short(AX.role(el))) \"\(label)\"\(mark(confirmed))")
-        return "Pressed \(short(AX.role(el))) \"\(label)\"."
+        Log.write("press \(what)\(mark(confirmed))" + (err == .success ? "" : " (the app answered \(err.rawValue))"))
+        // Focus on the pressed element, or on what it is part of, is no sign that the press did its work.
+        let related = { (f: AXUIElement) in AX.isSameOrInside(f, el) || AX.isSameOrInside(el, f) }
+        var (_, change) = settle(running, since: before, quiet: 2, related: related)
+        let verdict = PressVerdict.judge(
+            error: err, offersPress: offersPress, change: change, inWebPage: AX.isInWebPage(el),
+            mayRepeat: Gate.mayRepeat(role: AX.role(el), subrole: AX.subrole(el), label: gateLabel(el), inner: innerText(el), why: why))
+        switch verdict {
+        case .worked:
+            return "Pressed \(what)." + (err == .success ? "" : " The app answered with an error (\(err.rawValue)), but the window changed.")
+        case .unsure(let reason):
+            return try unsure(what, reason, error: err)
+        case .clickInstead:
+            break
+        }
+        guard raise(el, pid: running.processIdentifier) else {
+            return try unsure(what, "a real click was not possible: \(running.localizedName ?? "its app") did not come to the front", error: err)
+        }
+        // A page out of sight does not tell what changed in it. Now that it is in front, look once more before clicking.
+        // Coming to the front moves the focus by itself, so that is no sign here.
+        let ready: Screen
+        (ready, change) = settle(running, since: before, quiet: wasInFront ? 0.3 : 1.5, related: wasInFront ? related : { _ in true })
+        if change.any { return "Pressed \(what)." }
+        let pid = running.processIdentifier
+        let notClicked = RealClick(frame: { AX.frame(el) }, isOnTop: { AX.isOnTop(el, at: $0) }, appInFront: { AX.frontPid() == pid },
+                                   unchanged: unchanged).run()
+        if let notClicked {
+            Log.write("no real click on \(what): \(notClicked)")
+            return try unsure(what, "a real click was not possible: \(notClicked)", error: err)
+        }
+        Log.write("real click on \(what), because the press did nothing\(mark(confirmed))")
+        (_, change) = settle(running, since: ready, quiet: 2, related: related)
+        return change.any ? "Clicked \(what) with the mouse, because pressing it did nothing."
+            : "Pressed \(what) and then clicked it with the mouse, but nothing visible changed. Do not repeat it: look with read_window or ask the user."
+    }
+
+    /// The press had no visible effect and Paddle cannot tell whether it worked. It never acts twice then.
+    private func unsure(_ what: String, _ reason: String, error: AXError) throws -> String {
+        Log.write("no visible effect of pressing \(what): \(reason)")
+        let text = "nothing visible changed and Paddle cannot tell whether it worked: \(reason). It did not try a second time. Check with read_window or ask the user before you press it again."
+        guard error == .success || error == .cannotComplete else { throw ToolError(message: "Pressing \(what) failed: \(text)") }
+        return "Pressed \(what), but \(text)"
+    }
+
+    /// The visible title or the accessibility description, not the placeholder or help text.
+    private func gateLabel(_ el: AXUIElement) -> String? {
+        AX.string(el, kAXTitleAttribute) ?? AX.string(el, kAXDescriptionAttribute)
+    }
+
+    private func pressGate(_ el: AXUIElement) -> String? {
+        Gate.press(role: AX.role(el), subrole: AX.subrole(el), label: gateLabel(el), url: AX.attr(el, "AXURL") as? URL, inner: innerText(el))
+    }
+
+    private func owner(_ el: AXUIElement) throws -> NSRunningApplication {
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(el, &pid) == .success, let app = NSRunningApplication(processIdentifier: pid) else {
+            throw ToolError(message: "Cannot tell which app that element belongs to. Run read_window again.")
+        }
+        return app
     }
 
     /// The words inside an element: titles, descriptions and text values of its children, a few levels deep.
@@ -273,6 +399,7 @@ final class Tools {
     private func target(_ args: [String: Any]) throws -> AXUIElement {
         if let id = args["id"] as? String, !id.isEmpty {
             guard let e = seen[id] else { throw ToolError(message: "No element \(id); run read_window again.") }
+            guard AX.string(e, kAXRoleAttribute) != nil else { throw ToolError(message: "Element \(id) is no longer there; run read_window again.") }
             return e
         }
         if let label = args["label"] as? String, !label.isEmpty {
@@ -395,16 +522,21 @@ final class Tools {
         return "Typed \(text.count) characters into \"\(name)\" in \(appName)."
     }
 
+    /// Bring the app and the window of an element to the front. True when the app is in front.
+    @discardableResult
+    private func raise(_ el: AXUIElement, pid: pid_t) -> Bool {
+        AXUIElementSetAttributeValue(AX.app(pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        if let w = AX.element(el, kAXWindowAttribute) { AXUIElementPerformAction(w, kAXRaiseAction as CFString) }
+        var waited = 0
+        while AX.frontPid() != pid && waited < 1_000_000 { usleep(50_000); waited += 50_000 }
+        return AX.frontPid() == pid
+    }
+
     /// Bring the field's app and window to the front and put the cursor in the field.
     /// Throws when the app does not end up in front, so no key goes to another app.
     private func bringToFront(_ el: AXUIElement, pid: pid_t, appName: String) throws {
         let app = AX.app(pid)
-        if AX.frontPid() != pid {
-            AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-            if let w = AX.element(el, kAXWindowAttribute) { AXUIElementPerformAction(w, kAXRaiseAction as CFString) }
-            var waited = 0
-            while AX.frontPid() != pid && waited < 1_000_000 { usleep(50_000); waited += 50_000 }
-        }
+        if AX.frontPid() != pid { raise(el, pid: pid) }
         AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         usleep(100_000)
         guard AX.frontPid() == pid else {
