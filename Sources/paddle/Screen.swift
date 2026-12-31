@@ -94,3 +94,27 @@ struct Screen {
         }
     }
 }
+
+/// The text Claude gets after an action: what is new and what is gone, never more than these limits.
+enum Report {
+    static let maxItems = 60, maxChars = 5000
+    /// For a window or page that is another one and so is given in full.
+    static let fullItems = 80, fullChars = 6000
+
+    /// How many of these lines fit.
+    static func fitting(_ lines: [String], items: Int = maxItems, chars: Int = maxChars) -> Int {
+        var n = 0, used = 0
+        for l in lines {
+            guard n < items, used + l.count <= chars else { break }
+            n += 1
+            used += l.count + 5
+        }
+        return n
+    }
+
+    static func list(_ head: String, _ shown: [String], of total: Int) -> String {
+        guard total > 0 else { return "" }
+        let more = total > shown.count ? "\n(and \(total - shown.count) more; read_window shows the whole window)" : ""
+        return "\(head) (\(total)):" + shown.map { "\n" + $0 }.joined() + more
+    }
+}

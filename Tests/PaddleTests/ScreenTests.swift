@@ -70,4 +70,15 @@ final class ScreenTests: XCTestCase {
         b.clipboard = 3
         XCTAssertTrue(a.change(to: b, pid: 10).copied)
     }
+
+    // MARK: the text after an action
+
+    func testTheReportHasALimit() {
+        XCTAssertEqual(Report.fitting(Array(repeating: "x", count: 500)), Report.maxItems)
+        XCTAssertEqual(Report.fitting(Array(repeating: String(repeating: "x", count: 300), count: 50), items: 50, chars: 1000), 3)
+        XCTAssertEqual(Report.fitting([]), 0)
+        XCTAssertEqual(Report.list("Gone", [], of: 0), "")
+        XCTAssertEqual(Report.list("Gone", ["a", "b"], of: 2), "Gone (2):\na\nb")
+        XCTAssertTrue(Report.list("Appeared", ["a"], of: 9).hasSuffix("(and 8 more; read_window shows the whole window)"))
+    }
 }
