@@ -97,17 +97,31 @@ final class Connection {
                 if m["id"] as? String == id { return Question.answer(m) }
                 continue
             }
-            if method == "ping", let ping = m["id"] { reply(ping, result: [:]); continue }
-            if method == "notifications/cancelled", let gone = (m["params"] as? [String: Any])?["requestId"] {
-                if let current, "\(gone)" == "\(current)" { withdraw(id); return .none("Claude Code took the request back") }
-                waiting.removeAll { $0["id"].map { "\($0)" == "\(gone)" } ?? false }
-                continue
-            }
-            waiting.append(m)
+            if takesBack(m, method) { withdraw(id); return .none("Claude Code took the request back") }
         }
         if ended { return .none("Claude Code closed the connection") }
         withdraw(id)
         return .none("nobody answered within \(Int(Self.patience / 60)) minutes")
+    }
+
+    /// Deals with a message that comes in during a call. True when it takes that call back.
+    private func takesBack(_ m: [String: Any], _ method: String) -> Bool {
+        if method == "ping", let ping = m["id"] { reply(ping, result: [:]); return false }
+        if method == "notifications/cancelled", let gone = (m["params"] as? [String: Any])?["requestId"] {
+            if let current, "\(gone)" == "\(current)" { return true }
+            waiting.removeAll { $0["id"].map { "\($0)" == "\(gone)" } ?? false }
+            return false
+        }
+        waiting.append(m)
+        return false
+    }
+
+    /// Between two steps of one call: whether the client took the call back or is gone. Does not wait.
+    func isWithdrawn() -> Bool {
+        while let m = read(until: Date().addingTimeInterval(0.005)) {
+            if let method = m["method"] as? String, takesBack(m, method) { return true }
+        }
+        return ended
     }
 
     private func withdraw(_ id: String) {

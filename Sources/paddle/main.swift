@@ -115,6 +115,7 @@ func fail(_ id: Any, _ code: Int, _ message: String) {
 }
 
 let connection = Connection()
+tools.withdrawn = connection.isWithdrawn
 /// Revisions with the messages used here. Another one gets the newest of these, as the protocol asks.
 let revisions = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"]
 

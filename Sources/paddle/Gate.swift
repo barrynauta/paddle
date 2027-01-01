@@ -68,6 +68,23 @@ enum Gate {
         return "only navigation is free"
     }
 
+    /// Buttons of a web page whose effect always shows on the screen: something opens, closes or folds. Exact match.
+    static let showsItself: Set<String> = [
+        "new", "new page", "open", "menu", "options", "settings", "filter", "sort", "more", "show more", "show less",
+        "expand", "collapse", "search", "find", "cancel", "close", "show sidebar", "hide sidebar",
+    ]
+
+    /// Whether a press that visibly did nothing may be followed by one real click. Only when an effect would have shown
+    /// (so none means none), never for Save, Copy, Next, an icon or a label in another language: there the first
+    /// press may have worked unseen, and doing it twice can do harm. why: what press() said about the element.
+    static func mayRepeat(role: String, subrole: String?, label: String?, inner: String?, why: String?) -> Bool {
+        if hasRiskyWord(label) || hasRiskyWord(inner) { return false }
+        if let label, showsItself.contains(normalized(label)) { return true }
+        let opens = ["AXTab", "AXDisclosureTriangle", "AXPopUpButton", "AXMenuButton", "AXLink"].contains(role)
+            || (role == "AXRadioButton" && subrole == "AXTabButton")
+        return why == nil && opens
+    }
+
     /// Why choosing this menu item needs the user's yes, or nil.
     static func menu(label: String, inTerminal: Bool = false) -> String? {
         if inTerminal { return "every menu item in a terminal needs a yes (New Tab or New Window starts a shell)" }
