@@ -30,11 +30,12 @@ It pairs with [Quack](https://github.com/barrynauta/quack), the hands-free voice
 | `press` | Press a button, link, tab or checkbox by id or label |
 | `type_into` | Put text into a field, or type at the cursor |
 | `choose_menu` | Choose a menu item by path, e.g. `File > Export as PDF…` |
+| `shortcut` | Use a keyboard shortcut, e.g. `cmd+s`, by choosing the menu item that has it |
 | `show_menu` | Read the context menu (right-click menu) of one element, or choose an item in it |
 | `open` | Open an app, file, folder or URL |
 | `steps` | Up to 10 of the actions above in one call, in order; stops at the first one that fails, is refused or visibly does nothing |
 
-After `press`, `type_into`, `choose_menu` and `show_menu`, Paddle answers with what appeared and what is gone, not with the whole window. When another window or page is in its place, it returns that one, up to 80 elements. `open` only says that it opened: use `read_window` after it.
+After `press`, `type_into`, `choose_menu`, `shortcut` and `show_menu`, Paddle answers with what appeared and what is gone, not with the whole window. When another window or page is in its place, it returns that one, up to 80 elements. `open` only says that it opened: use `read_window` after it.
 
 Chrome (and Edge, Brave, Arc, Vivaldi, Opera) and Electron apps show their pages to accessibility only when asked. When such a window shows no page, Paddle asks the app it is reading (`AXEnhancedUserInterface` or `AXManualAccessibility`), waits up to 3 seconds for the page, and takes back on exit only what it set. While it is on in a browser, a window manager may move its windows less smoothly. If Paddle is killed with SIGKILL, the setting stays until you quit that app.
 
@@ -45,6 +46,7 @@ Chrome (and Edge, Brave, Arc, Vivaldi, Opera) and Electron apps show their pages
 - Everything else needs your yes: any other button or menu item (OK, Allow, Save, Send, Delete, Install, Log Out, ...), buttons with only an icon, checkboxes and switches (for example Mute in a call), and every button label in another language. The safe labels are English only, so on a Mac in Dutch or Romanian even Cancel asks first. That is on purpose. Links, rows and tabs are checked against action words in English, Dutch, French, German, Spanish, Italian and Romanian ("Verwijderen", "Supprimer", "Löschen" need a yes). A link that only runs a script on the page (`href="#"`) needs a yes too.
 - In a client that cannot show such a dialog, the older rule applies: you say yes in the chat and Claude passes that on as `confirmed`. `press` and `show_menu` then also need `expect`, the label you said yes to, because the element behind a label can change. An element id is never used twice: after a new `read_window` the old ids are refused.
 - `show_menu` opens a context menu, reads it and closes it again, which is free. Choosing an item follows the rules for menu items: Copy or Find is free, Open, Rename or Move to Bin needs your yes. The menu closes while you answer and opens again after your yes. When several items are selected, the menu would act on all of them, so Paddle refuses those choices. Not every app offers its context menus through accessibility (Finder does, the file list of Path Finder 26 does not); Paddle then says so and never clicks on a guessed spot.
+- `shortcut` sends no keys. It finds the menu item with that shortcut and follows the rules for menu items, so `cmd+c` is free, `cmd+s` asks first, and the dialog says "File > Save (cmd+s)". No key can land in another app. The price: a shortcut that is in no menu does not work, nor do loose keys such as Return, Escape or the arrows, and in a web page `cmd+s` is the browser's own Save, not the page's.
 - **A real click, only when a press certainly did nothing.** Some web pages do not listen to an accessibility press. Paddle then clicks the element once with the mouse, as part of the same press, under the same rules and with the same yes. It does so only for an element without a press action, or in a web page for controls whose effect always shows (tabs, pop-ups, links to web pages, and buttons such as New, Open or Menu). Right before the click it reads the position live and checks that this element is on top at that point, has not changed or moved, that its app is in front, that you hold no mouse button and that Paddle is not stopped. For anything else, such as Save, Next, an icon or a label in another language, the press may have worked unseen: Paddle says that it cannot tell and does not act again. The click moves your mouse pointer.
 - After three presses on the same element that changed nothing, Paddle refuses that element, until a Paddle action changes something in that app or another page opens.
 - `steps` has no rules of its own. Every step meets the rules of its tool just before it runs, a step that needs your yes opens its own dialog, and `paddle stop` counts between steps too.
@@ -61,7 +63,7 @@ Chrome (and Edge, Brave, Arc, Vivaldi, Opera) and Electron apps show their pages
 
 ### Keep Claude Code's permission prompt
 
-The dialog covers the actions that need a yes. Free actions, such as filling a text field or opening a web page, happen without one, and text on the screen (a mail, a web page) can try to talk Claude into them. So do not put `mcp__paddle__press`, `mcp__paddle__type_into`, `mcp__paddle__choose_menu`, `mcp__paddle__show_menu`, `mcp__paddle__open` or `mcp__paddle__steps` in your allow rules, and do not run Paddle in a mode that skips permission prompts. Allowing `where_am_i` and `read_window` is fine.
+The dialog covers the actions that need a yes. Free actions, such as filling a text field or opening a web page, happen without one, and text on the screen (a mail, a web page) can try to talk Claude into them. So do not put `mcp__paddle__press`, `mcp__paddle__type_into`, `mcp__paddle__choose_menu`, `mcp__paddle__shortcut`, `mcp__paddle__show_menu`, `mcp__paddle__open` or `mcp__paddle__steps` in your allow rules, and do not run Paddle in a mode that skips permission prompts. Allowing `where_am_i` and `read_window` is fine.
 
 Two things can still take the dialog away from you:
 

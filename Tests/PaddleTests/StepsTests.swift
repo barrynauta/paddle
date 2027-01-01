@@ -19,6 +19,10 @@ final class StepsTests: XCTestCase {
         XCTAssertEqual(try Steps.parse(Array(repeating: ok, count: Steps.limit)).count, Steps.limit)
     }
 
+    func testAShortcutCanBeAStepAndIsNamed() throws {
+        XCTAssertEqual(try parse([["tool": "shortcut", "keys": "cmd+s", "app": "TextEdit"]])[0].summary, "shortcut \"cmd+s\"")
+    }
+
     func testAllStepsInOrder() throws {
         var order: [String] = []
         let out = try Steps.run(try parse([["tool": "press", "label": "A"], ["tool": "open", "target": "B"]]), stopped: { nil }) { _, s in

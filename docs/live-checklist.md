@@ -25,6 +25,7 @@ The tests never touch a real app, so these need you at the Mac. Use a build of t
 **Difference after an action**
 - [ ] Type in a search field: only the changed lines come back.
 - [ ] Choose Edit > Copy in TextEdit: "Something was copied to the clipboard."
+- [ ] The same with the shortcut cmd+c: the same answer.
 - [ ] A large page (a long mail list): the answer comes within a few seconds.
 
 **steps**

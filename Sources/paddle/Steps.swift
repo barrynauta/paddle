@@ -5,7 +5,7 @@ import Foundation
 enum Steps {
     static let limit = 10
     /// Not steps itself, and not the reading tools: an answer in the middle of a call is of no use to Claude.
-    static let tools = ["press", "type_into", "choose_menu", "show_menu", "open"]
+    static let tools = ["press", "type_into", "choose_menu", "shortcut", "show_menu", "open"]
 
     struct Step {
         let tool: String
@@ -14,7 +14,7 @@ enum Steps {
         /// For the answer. The text to type is only counted, as in the log.
         var summary: String {
             var parts = [tool]
-            for key in ["id", "label", "path", "target", "choose"] {
+            for key in ["id", "label", "path", "keys", "target", "choose"] {
                 if let v = arguments[key] as? String, !v.isEmpty { parts.append(Question.quoted(v, 80)) }
             }
             if let t = arguments["text"] as? String { parts.append("(\(t.count) characters)") }

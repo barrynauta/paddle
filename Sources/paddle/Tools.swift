@@ -50,6 +50,12 @@ final class Tools {
              "Choose a menu item in the front app (or a named app) by path, e.g. \"File > Export as PDF…\". Only items such as Copy, Find, Select All, Zoom In, Close Window or Minimize pass without a yes; every other item needs one. \(afterNote) \(rule)",
              ["path": ["type": "string"], "app": ["type": "string"]].merging(confirmed) { a, _ in a },
              required: ["path"]),
+        tool("shortcut",
+             "Use a keyboard shortcut of an app, e.g. cmd+s or cmd+shift+n. Paddle sends no keys: it finds the menu item with that shortcut and chooses it, so the rules of choose_menu apply: items such as Copy or Find pass, every other item needs a yes. A shortcut that is in no menu, and loose keys such as Return, Escape or the arrows, do not work. In a web page, cmd+s is the browser's own Save, not the page's. Give app: the front app is often the terminal.\(dialog ? "" : " With confirmed true, also give expect: the title of the menu item the user said yes to.") \(afterNote) \(rule)",
+             ["keys": ["type": "string", "description": "One key with modifiers: cmd, shift, option, control; e.g. cmd+shift+s."],
+              "app": ["type": "string", "description": "App name, e.g. TextEdit. Default: the front app."]].merging(confirmed) { a, _ in a }
+                .merging(chat(["expect": ["type": "string", "description": "With confirmed: the title of the menu item the user said yes to."]])) { a, _ in a },
+             required: ["keys"]),
         tool("show_menu",
              "Open the context menu (right-click menu) of one element, by id from read_window or by its label, and return its items as text. The menu is closed again after reading. To choose an item, call it again with choose, e.g. \"Copy\" or \"Open With > Preview\". Choosing follows the same rules as choose_menu: items such as Copy or Find pass, every other item needs a yes.\(bound) Some apps do not offer their context menu this way; Paddle then says so and never clicks on a guessed spot. \(afterNote) \(rule)",
              ["id": ["type": "string"], "label": ["type": "string"],
@@ -64,7 +70,8 @@ final class Tools {
                         "items": ["type": "object", "required": ["tool"],
                                   "properties": (["tool": ["type": "string", "enum": Steps.tools], "id": ["type": "string"], "label": ["type": "string"],
                                                   "app": ["type": "string"], "text": ["type": "string"], "append": ["type": "boolean"],
-                                                  "path": ["type": "string"], "choose": ["type": "string"], "target": ["type": "string"]] as [String: Any])
+                                                  "path": ["type": "string"], "keys": ["type": "string"],
+                                                  "choose": ["type": "string"], "target": ["type": "string"]] as [String: Any])
                                     .merging(confirmed) { a, _ in a }.merging(expect) { a, _ in a }] as [String: Any]] as [String: Any]],
              required: ["steps"]),
         ]
@@ -128,7 +135,7 @@ final class Tools {
     // MARK: - dispatch
 
     func call(_ name: String, _ args: [String: Any]) throws -> String {
-        let acting = ["press", "type_into", "choose_menu", "show_menu", "open", "steps"].contains(name)
+        let acting = ["press", "type_into", "choose_menu", "shortcut", "show_menu", "open", "steps"].contains(name)
         if acting && Switch.stopped {
             throw ToolError(message: "Paddle is stopped (run `paddle start` to allow actions again).")
         }
@@ -143,6 +150,7 @@ final class Tools {
         case "press": return try press(args)
         case "type_into": return try typeInto(args)
         case "choose_menu": return try chooseMenu(args)
+        case "shortcut": return try useShortcut(args)
         case "show_menu": return try showMenu(args)
         case "open": return try open(args["target"] as? String ?? "", confirmed: args["confirmed"] as? Bool ?? false)
         default: throw ToolError(message: "unknown tool \(name)")
@@ -681,42 +689,82 @@ final class Tools {
         for (i, part) in parts.enumerated() {
             let hit = try menuItem(part, in: current)
             if i == parts.count - 1 {
-                let label = AX.string(hit, kAXTitleAttribute) ?? part
-                let title = AX.window(of: app).flatMap { AX.string($0, kAXTitleAttribute) } ?? "(no title)"
-                let inTerminal = Gate.terminalBundles.contains(running.bundleIdentifier?.lowercased() ?? "")
-                if let why = Gate.menu(label: label, inTerminal: inTerminal) {
-                    let doing = "choosing \(parts.joined(separator: " > ")) in \(running.localizedName ?? "the app")"
-                    let full = (parts.dropLast() + [label]).joined(separator: " > ")
-                    let window = AX.window(of: app).flatMap { AX.string($0, kAXTitleAttribute) }
-                    try needYes(doing, "choose the menu item \(Question.quoted(full)) in \(running.localizedName ?? "an unknown app")"
-                                + (window.map { ", window \(Question.quoted($0, 80))" } ?? ""), why: why, confirmed: confirmed)
-                    if ask != nil {
-                        // The item acts on the window in front, so that must still be the one in the question.
-                        guard AX.window(of: app).flatMap({ AX.string($0, kAXTitleAttribute) }) == window else {
-                            Log.write("refused \(doing): another window came to the front")
-                            throw ToolError(message: "Not done: another window of \(running.localizedName ?? "the app") came to the front while the user was asked. Look again with read_window.")
-                        }
-                        guard AX.string(hit, kAXTitleAttribute) ?? part == label else { throw ToolError(message: "Not done: the menu changed while the user was asked.") }
-                    }
-                }
-                if AX.bool(hit, kAXEnabledAttribute) == false { throw ToolError(message: "\"\(label)\" is disabled now.") }
-                let before = look(running, wake: true)
-                // Reading the window took a moment: the item must still act on that window, and be the same item.
-                guard !Switch.stopped else { throw ToolError(message: "Paddle was stopped, so nothing was chosen.") }
-                guard Screen.same(AX.window(of: app), before.active), before.title == title, AX.string(hit, kAXTitleAttribute) ?? part == label else {
-                    Log.write("refused choosing \(path) in \(running.localizedName ?? "the app"): the window or the menu changed")
-                    throw ToolError(message: "Not done: the window or the menu changed just before. Look again with read_window.")
-                }
-                let err = AX.press(hit)
-                guard err == .success else { throw ToolError(message: "Choosing \"\(label)\" failed (\(err.rawValue)).") }
-                Log.write("menu \(running.localizedName ?? "?"): \(path)\(mark(confirmed))")
-                let (after, change) = settle(running, since: before, quiet: 1)
-                return "Chose \(parts.joined(separator: " > ")) in \(running.localizedName ?? "the app").\n"
-                    + report(change, from: before, to: after, in: running)
+                return try choose(hit, path: parts.dropLast() + [AX.string(hit, kAXTitleAttribute) ?? part], in: running, app: app,
+                                  confirmed: confirmed)
             }
             current = hit
         }
         throw ToolError(message: "Empty path.")
+    }
+
+    /// Chooses one item of the menu bar, by the rules of Gate.menu. shortcut: the keys it was found by.
+    private func choose(_ hit: AXUIElement, path: [String], in running: NSRunningApplication, app: AXUIElement,
+                        shortcut: String? = nil, confirmed: Bool) throws -> String {
+        let label = path[path.count - 1], full = path.joined(separator: " > ")
+        let appName = running.localizedName ?? "an unknown app"
+        let keys = shortcut.map { " (\($0))" } ?? ""
+        let doing = "choosing \(full)\(keys) in \(appName)"
+        let inTerminal = Gate.terminalBundles.contains(running.bundleIdentifier?.lowercased() ?? "")
+        // Before the question: nobody should have to answer for an item that cannot be chosen.
+        if AX.bool(hit, kAXEnabledAttribute) == false { throw ToolError(message: "\"\(label)\" is disabled now.") }
+        let window = AX.window(of: app).flatMap { AX.string($0, kAXTitleAttribute) }
+        if let why = Gate.menu(label: label, inTerminal: inTerminal) {
+            try needYes(doing, "choose the menu item \(Question.quoted(full))\(keys) in \(appName)"
+                        + (window.map { ", window \(Question.quoted($0, 80))" } ?? ""), why: why, confirmed: confirmed)
+            if ask != nil {
+                // The item acts on the window in front, so that must still be the one in the question.
+                guard AX.window(of: app).flatMap({ AX.string($0, kAXTitleAttribute) }) == window else {
+                    Log.write("refused \(doing): another window came to the front")
+                    throw ToolError(message: "Not done: another window of \(appName) came to the front while the user was asked. Look again with read_window.")
+                }
+                guard AX.string(hit, kAXTitleAttribute) == label else { throw ToolError(message: "Not done: the menu changed while the user was asked.") }
+                if AX.bool(hit, kAXEnabledAttribute) == false { throw ToolError(message: "\"\(label)\" is disabled now.") }
+            }
+        }
+        let before = look(running, wake: true)
+        // Reading the window took a moment: the item must still act on that window, and be the same item.
+        guard !Switch.stopped else { throw ToolError(message: "Paddle was stopped, so nothing was chosen.") }
+        guard Screen.same(AX.window(of: app), before.active), before.title == window ?? "(no title)",
+              AX.string(hit, kAXTitleAttribute) ?? label == label, AX.bool(hit, kAXEnabledAttribute) != false else {
+            Log.write("refused \(doing): the window or the menu changed")
+            throw ToolError(message: "Not done: the window or the menu changed just before. Look again with read_window.")
+        }
+        let err = AX.press(hit)
+        guard err == .success else { throw ToolError(message: "Choosing \"\(label)\" failed (\(err.rawValue)).") }
+        Log.write("menu \(appName): \(full)\(keys)\(mark(confirmed))")
+        let (after, change) = settle(running, since: before, quiet: 1)
+        return "Chose \(full)\(keys) in \(appName).\n" + report(change, from: before, to: after, in: running)
+    }
+
+    // MARK: - shortcut
+
+    private func useShortcut(_ args: [String: Any]) throws -> String {
+        guard let text = args["keys"] as? String, let shortcut = Shortcut.parse(text) else {
+            throw ToolError(message: "Give keys as one key with modifiers, e.g. cmd+s or cmd+shift+s. To type text, use type_into.")
+        }
+        let keys = Log.escaped(clip(text, 40))
+        let confirmed = args["confirmed"] as? Bool ?? false
+        let running = try runningApp(args["app"] as? String)
+        let appName = running.localizedName ?? "the app"
+        let app = AX.app(running.processIdentifier)
+        guard let bar = AX.element(app, kAXMenuBarAttribute) else { throw ToolError(message: "No menu bar.") }
+        let all = AX.items(with: shortcut, in: bar)
+        guard !all.isEmpty else {
+            throw ToolError(message: "No menu item of \(appName) has the shortcut \(keys). Paddle sends no loose keys; look for the command with choose_menu or press.")
+        }
+        let enabled = all.filter(\.enabled)
+        let hits = enabled.isEmpty ? all : enabled
+        guard hits.count == 1 else {
+            let paths = hits.map { "\"\($0.path.joined(separator: " > "))\"" }.joined(separator: ", ")
+            throw ToolError(message: "\(hits.count) menu items of \(appName) have the shortcut \(keys): \(paths). Use choose_menu with the one you mean.")
+        }
+        let label = hits[0].path[hits[0].path.count - 1]
+        // Without a dialog a yes from the chat may be about the keys only: it must name what they do.
+        if needsExpect(args, confirmed), !Gate.matches(expect: args["expect"] as? String ?? "", labels: [label]) {
+            Log.write("refused shortcut \(keys) in \(appName): the yes was not for \"\(label)\"")
+            throw ToolError(message: "Not done: \(keys) in \(appName) is \"\(hits[0].path.joined(separator: " > "))\". With confirmed, give expect: the menu item the user said yes to.")
+        }
+        return try choose(hits[0].element, path: hits[0].path, in: running, app: app, shortcut: keys, confirmed: confirmed)
     }
 
     /// The item called part in a menu, a menu bar or a submenu.
